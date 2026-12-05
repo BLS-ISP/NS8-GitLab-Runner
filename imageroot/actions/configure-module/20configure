@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import base64
+import json
+import os
+import sys
+from urllib.parse import urlsplit
+import agent
+
+data = json.load(sys.stdin)
+
+env = dict(os.environ)
+if os.path.exists("environment"):
+    try:
+        env.update(agent.read_envfile("environment"))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read environment file: {ex}", file=sys.stderr)
+
+passwords_file = "passwords.env"
+secret_vars = {}
+if os.path.exists(passwords_file):
+    try:
+        secret_vars.update(agent.read_envfile(passwords_file))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read {passwords_file}: {ex}", file=sys.stderr)
+
+
+def get_str(key, env_key, default=""):
+    if key in data and data[key] is not None:
+        return str(data[key]).strip()
+    return str(env.get(env_key, default)).strip()
+
+
+def get_bool(key, env_key, default=False):
+    if key in data and data[key] is not None:
+        return bool(data[key])
+    raw = env.get(env_key)
+    if raw is None:
+        return default
+    return str(raw) == "True"
+
+
+def get_int(key, env_key, default):
+    if key in data and data[key] is not None:
+        return int(data[key])
+    raw = env.get(env_key)
+    if raw is not None and str(raw).isdigit():
+        return int(raw)
+    return default
+
+
+mode = get_str("mode", "RUNNER_MODE", "manual")
+gitlab_instance = get_str("gitlab_instance", "GITLAB_INSTANCE", "")
+gitlab_url = get_str("gitlab_url", "GITLAB_URL", "").rstrip("/")
+new_runner_token = str(data.get("runner_token") or "").replace("\r", "").replace("\n", "").strip()
+force_reregister = bool(data.get("force_reregister", False))
+
+module_id = env.get("MODULE_ID", "gitlab-runner1")
+runner_description = get_str("runner_description", "RUNNER_DESCRIPTION", f"NS8 Podman Runner ({module_id})") or f"NS8 Podman Runner ({module_id})"
+runner_tags = get_str("runner_tags", "RUNNER_TAGS", "")
+run_untagged = get_bool("run_untagged", "RUN_UNTAGGED", True)
+protected_only = get_bool("protected_only", "PROTECTED_ONLY", False)
+
+concurrent = get_int("concurrent", "CONCURRENT", 4)
+check_interval = get_int("check_interval", "CHECK_INTERVAL", 3)
+default_image = get_str("default_image", "DEFAULT_IMAGE", "docker.io/library/alpine:latest") or "docker.io/library/alpine:latest"
+pull_policy = get_str("pull_policy", "PULL_POLICY", "if-not-present")
+if pull_policy not in ("always", "if-not-present", "never"):
+    pull_policy = "if-not-present"
+
+expose_podman_socket = get_bool("expose_podman_socket", "EXPOSE_PODMAN_SOCKET", False)
+privileged = get_bool("privileged", "PRIVILEGED", False)
+job_memory_limit = get_str("job_memory_limit", "JOB_MEMORY_LIMIT", "")
+job_cpu_limit = get_str("job_cpu_limit", "JOB_CPU_LIMIT", "")
+shm_size_mb = get_int("shm_size_mb", "SHM_SIZE_MB", 256)
+
+custom_ca_cert = str(data.get("custom_ca_cert") or "").replace("\r\n", "\n").strip()
+clear_custom_ca_cert = bool(data.get("clear_custom_ca_cert", False))
+
+validation_errors = []
+
+if mode == "cluster":
+    if not gitlab_instance:
+        validation_errors.append({
+            "field": "gitlab_instance",
+            "parameter": "gitlab_instance",
+            "value": "",
+            "error": "gitlab_instance_required",
+        })
+else:
+    if not gitlab_url:
+        validation_errors.append({
+            "field": "gitlab_url",
+            "parameter": "gitlab_url",
+            "value": "",
+            "error": "gitlab_url_required",
+        })
+    else:
+        parsed_url = urlsplit(gitlab_url)
+        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+            validation_errors.append({
+                "field": "gitlab_url",
+                "parameter": "gitlab_url",
+                "value": gitlab_url,
+                "error": "invalid_gitlab_url",
+            })
+
+    has_manual_token = bool(new_runner_token) or (
+        bool(secret_vars.get("RUNNER_TOKEN")) and env.get("RUNNER_MODE") == "manual"
+    )
+    if not has_manual_token:
+        validation_errors.append({
+            "field": "runner_token",
+            "parameter": "runner_token",
+            "value": "",
+            "error": "runner_token_required",
+        })
+
+if validation_errors:
+    agent.set_status("validation-failed")
+    json.dump(validation_errors, fp=sys.stdout)
+    sys.exit(2)
+
+if mode == "manual":
+    if new_runner_token:
+        secret_vars["RUNNER_TOKEN"] = new_runner_token
+    gitlab_instance = ""
+    agent.set_env("CLUSTER_TARGET_INSTANCE", "")
+    agent.set_env("GITLAB_LOCAL_PORT", "")
+    agent.set_env("GITLAB_NODE_ID", "")
+else:
+    if force_reregister or env.get("CLUSTER_TARGET_INSTANCE") != gitlab_instance:
+        secret_vars.pop("RUNNER_TOKEN", None)
+
+if clear_custom_ca_cert:
+    secret_vars.pop("CUSTOM_CA_CERT_B64", None)
+elif custom_ca_cert:
+    secret_vars["CUSTOM_CA_CERT_B64"] = base64.b64encode((custom_ca_cert + "\n").encode("utf-8")).decode("ascii")
+
+agent.write_envfile(passwords_file, secret_vars)
+os.chmod(passwords_file, 0o600)
+
+custom_toml_path = "runner-custom.toml"
+if "custom_runner_toml" in data and data["custom_runner_toml"] is not None:
+    custom_toml = str(data["custom_runner_toml"]).replace("\r\n", "\n").replace("\r", "\n")
+    if custom_toml and not custom_toml.endswith("\n"):
+        custom_toml += "\n"
+    with open(custom_toml_path, "w", encoding="utf-8", newline="\n") as cf:
+        cf.write(custom_toml)
+    os.chmod(custom_toml_path, 0o600)
+elif not os.path.exists(custom_toml_path):
+    with open(custom_toml_path, "w", encoding="utf-8", newline="\n") as cf:
+        cf.write("")
+    os.chmod(custom_toml_path, 0o600)
+
+agent.set_env("RUNNER_MODE", mode)
+agent.set_env("GITLAB_INSTANCE", gitlab_instance)
+agent.set_env("GITLAB_URL", gitlab_url)
+agent.set_env("FORCE_REREGISTER", "True" if force_reregister else "False")
+agent.set_env("RUNNER_DESCRIPTION", runner_description)
+agent.set_env("RUNNER_TAGS", runner_tags)
+agent.set_env("RUN_UNTAGGED", str(run_untagged))
+agent.set_env("PROTECTED_ONLY", str(protected_only))
+agent.set_env("CONCURRENT", str(concurrent))
+agent.set_env("CHECK_INTERVAL", str(check_interval))
+agent.set_env("DEFAULT_IMAGE", default_image)
+agent.set_env("PULL_POLICY", pull_policy)
+agent.set_env("EXPOSE_PODMAN_SOCKET", str(expose_podman_socket))
+agent.set_env("PRIVILEGED", str(privileged))
+agent.set_env("JOB_MEMORY_LIMIT", job_memory_limit)
+agent.set_env("JOB_CPU_LIMIT", job_cpu_limit)
+agent.set_env("SHM_SIZE_MB", str(shm_size_mb))
+agent.dump_env()

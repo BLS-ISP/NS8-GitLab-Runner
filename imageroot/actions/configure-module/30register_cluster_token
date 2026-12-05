@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import json
+import os
+import sys
+import agent
+import agent.tasks
+
+env = dict(os.environ)
+if os.path.exists("environment"):
+    try:
+        env.update(agent.read_envfile("environment"))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read environment file: {ex}", file=sys.stderr)
+
+mode = env.get("RUNNER_MODE", "manual")
+gitlab_instance = (env.get("GITLAB_INSTANCE") or "").strip()
+force_reregister = env.get("FORCE_REREGISTER", "False") == "True"
+skip_missing_gitlab = os.environ.get("RESTORE_SKIP_MISSING_GITLAB") == "1"
+
+# Reset transient force_reregister flag immediately
+agent.set_env("FORCE_REREGISTER", "False")
+agent.dump_env()
+
+if mode != "cluster" or not gitlab_instance:
+    sys.exit(0)
+
+passwords_file = "passwords.env"
+secret_vars = {}
+if os.path.exists(passwords_file):
+    try:
+        secret_vars.update(agent.read_envfile(passwords_file))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read {passwords_file}: {ex}", file=sys.stderr)
+
+# Skip requesting a new token if we already hold a token for this exact cluster GitLab instance
+if (
+    not force_reregister
+    and secret_vars.get("RUNNER_TOKEN")
+    and env.get("CLUSTER_TARGET_INSTANCE") == gitlab_instance
+    and env.get("GITLAB_URL")
+):
+    sys.exit(0)
+
+try:
+    rdb = agent.redis_connect(use_replica=True)
+    srv_exists = bool(rdb.exists(f"module/{gitlab_instance}/srv/http/gitlab"))
+except Exception as ex:
+    print(agent.SD_WARNING + f"Could not query Redis for {gitlab_instance}: {ex}", file=sys.stderr)
+    srv_exists = False
+
+if not srv_exists and skip_missing_gitlab:
+    print(
+        agent.SD_WARNING + f"Cluster GitLab instance '{gitlab_instance}' is not yet available during restore; keeping existing token if present.",
+        file=sys.stderr,
+    )
+    sys.exit(0)
+
+raw_tags = [t.strip() for t in (env.get("RUNNER_TAGS") or "").split(",") if t.strip()]
+run_untagged = env.get("RUN_UNTAGGED", "True") == "True"
+protected_only = env.get("PROTECTED_ONLY", "False") == "True"
+description = env.get("RUNNER_DESCRIPTION") or f"NS8 Podman Runner ({env.get('MODULE_ID', 'gitlab-runner')})"
+
+response = agent.tasks.run(
+    agent_id=f"module/{gitlab_instance}",
+    action="create-runner-token",
+    data={
+        "description": description,
+        "tag_list": raw_tags,
+        "run_untagged": run_untagged,
+        "locked": False,
+        "access_level": "ref_protected" if protected_only else "not_protected",
+    },
+)
+
+if response["exit_code"] != 0:
+    print(agent.SD_ERR + f"create-runner-token on module/{gitlab_instance} failed with exit code {response['exit_code']}", file=sys.stderr)
+    sys.exit(1)
+
+out = response.get("output") or {}
+token = str(out.get("token") or "").strip()
+url = str(out.get("url") or "").strip()
+local_port = str(out.get("local_port") or "").strip()
+gitlab_node_id = str(out.get("node_id") or "").strip()
+
+if not token or not url:
+    print(agent.SD_ERR + "Invalid output received from create-runner-token", file=sys.stderr)
+    sys.exit(1)
+
+secret_vars["RUNNER_TOKEN"] = token
+agent.write_envfile(passwords_file, secret_vars)
+os.chmod(passwords_file, 0o600)
+
+agent.set_env("GITLAB_URL", url)
+agent.set_env("GITLAB_LOCAL_PORT", local_port)
+agent.set_env("GITLAB_NODE_ID", gitlab_node_id)
+agent.set_env("CLUSTER_TARGET_INSTANCE", gitlab_instance)
+agent.dump_env()

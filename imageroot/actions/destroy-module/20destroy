@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import json
+import subprocess
+import sys
+import agent
+
+_ = json.load(sys.stdin)
+
+# Best-effort unregister from GitLab before removing the runner container
+chk = subprocess.run(
+    ["podman", "inspect", "-f", "{{.State.Running}}", "gitlab-runner"],
+    capture_output=True,
+    text=True,
+)
+if chk.returncode == 0 and chk.stdout.strip() == "true":
+    res = subprocess.run(
+        ["podman", "exec", "gitlab-runner", "gitlab-runner", "unregister", "--all-runners"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    if res.returncode != 0:
+        print(agent.SD_WARNING + f"Runner unregister returned non-zero (ignored during destroy): {res.stderr}", file=sys.stderr)

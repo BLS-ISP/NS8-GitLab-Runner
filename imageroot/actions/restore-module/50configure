@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import os
+import agent
+import agent.tasks
+
+mode = os.environ.get("RUNNER_MODE", "")
+gitlab_url = os.environ.get("GITLAB_URL", "")
+gitlab_instance = os.environ.get("GITLAB_INSTANCE", "")
+
+if mode and (gitlab_url or gitlab_instance):
+    os.environ["RESTORE_SKIP_MISSING_GITLAB"] = "1"
+    retval = agent.tasks.run(
+        agent_id=os.environ["AGENT_ID"],
+        action="configure-module",
+        data={
+            "mode": mode,
+            "gitlab_instance": gitlab_instance,
+            "gitlab_url": gitlab_url,
+        },
+    )
+    agent.assert_exp(retval["exit_code"] == 0, "The configure-module subtask failed during restore!")

@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import json
+import sys
+import agent
+
+request = json.load(sys.stdin)
+original_environment = request.get("environment", {})
+
+for evar in [
+    "RUNNER_MODE",
+    "GITLAB_INSTANCE",
+    "GITLAB_URL",
+    "GITLAB_LOCAL_PORT",
+    "GITLAB_NODE_ID",
+    "CLUSTER_TARGET_INSTANCE",
+    "RUNNER_DESCRIPTION",
+    "RUNNER_TAGS",
+    "RUN_UNTAGGED",
+    "PROTECTED_ONLY",
+    "CONCURRENT",
+    "CHECK_INTERVAL",
+    "DEFAULT_IMAGE",
+    "PULL_POLICY",
+    "EXPOSE_PODMAN_SOCKET",
+    "PRIVILEGED",
+    "JOB_MEMORY_LIMIT",
+    "JOB_CPU_LIMIT",
+    "SHM_SIZE_MB",
+]:
+    if evar in original_environment:
+        agent.set_env(evar, original_environment[evar])
+
+agent.dump_env()

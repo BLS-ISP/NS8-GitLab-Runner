@@ -1,0 +1,128 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "Configure gitlab-runner",
+    "$id": "http://nethserver.org/json-schema/task/input/gitlab-runner/configure",
+    "description": "Configure isolated NS8 GitLab Runner instance",
+    "examples": [
+        {
+            "mode": "cluster",
+            "gitlab_instance": "gitlab1",
+            "runner_description": "NS8 High-CPU Runner",
+            "runner_tags": "linux,podman",
+            "run_untagged": true,
+            "protected_only": false,
+            "concurrent": 4,
+            "check_interval": 3,
+            "default_image": "docker.io/library/alpine:latest",
+            "pull_policy": "if-not-present",
+            "expose_podman_socket": false,
+            "privileged": false,
+            "shm_size_mb": 256
+        }
+    ],
+    "type": "object",
+    "required": [
+        "mode"
+    ],
+    "properties": {
+        "mode": {
+            "type": "string",
+            "enum": ["cluster", "manual"],
+            "description": "Connection mode: cluster (zero-touch with NS8 GitLab) or manual (any GitLab URL + glrt- token)"
+        },
+        "gitlab_instance": {
+            "type": "string",
+            "description": "Module ID of the cluster GitLab instance when mode is cluster (e.g. gitlab1)"
+        },
+        "gitlab_url": {
+            "type": "string",
+            "description": "Base URL of the GitLab server when mode is manual (e.g. https://git.example.org or https://gitlab.com)"
+        },
+        "runner_token": {
+            "type": "string",
+            "description": "Runner authentication token (glrt-...) when mode is manual"
+        },
+        "force_reregister": {
+            "type": "boolean",
+            "default": false,
+            "description": "Request a fresh runner token when mode is cluster"
+        },
+        "runner_description": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Human-readable runner description shown in GitLab"
+        },
+        "runner_tags": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Comma-separated CI/CD runner tags (used during cluster auto-registration)"
+        },
+        "run_untagged": {
+            "type": "boolean",
+            "description": "Pick up untagged CI jobs (used during cluster auto-registration)"
+        },
+        "protected_only": {
+            "type": "boolean",
+            "description": "Run jobs only on protected branches/tags (used during cluster auto-registration)"
+        },
+        "concurrent": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 64,
+            "description": "Maximum number of CI jobs executed concurrently by this runner instance"
+        },
+        "check_interval": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3600,
+            "description": "Polling interval in seconds (0 uses GitLab Runner default)"
+        },
+        "default_image": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Default container image when .gitlab-ci.yml does not specify image:"
+        },
+        "pull_policy": {
+            "type": "string",
+            "enum": ["always", "if-not-present", "never"],
+            "description": "Container image pull policy for the Podman executor"
+        },
+        "expose_podman_socket": {
+            "type": "boolean",
+            "description": "Mount this runner user's isolated Podman socket (/var/run/docker.sock) into CI job containers"
+        },
+        "privileged": {
+            "type": "boolean",
+            "description": "Run CI job containers in privileged mode"
+        },
+        "job_memory_limit": {
+            "type": "string",
+            "pattern": "^([0-9]+[bkmgtBKMGT]?)?$",
+            "description": "Optional memory limit per CI job container (e.g. 2g, 4096m)"
+        },
+        "job_cpu_limit": {
+            "type": "string",
+            "pattern": "^([0-9]+(\\.[0-9]+)?)?$",
+            "description": "Optional CPU limit per CI job container (e.g. 2, 4, 1.5)"
+        },
+        "shm_size_mb": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 8192,
+            "description": "Shared memory (/dev/shm) size in MiB for CI job containers"
+        },
+        "custom_ca_cert": {
+            "type": "string",
+            "description": "Optional PEM CA certificate bundle for self-signed/internal GitLab TLS certificates"
+        },
+        "clear_custom_ca_cert": {
+            "type": "boolean",
+            "default": false
+        },
+        "custom_runner_toml": {
+            "type": "string",
+            "description": "Optional custom TOML lines appended inside [runners.docker] in config.toml"
+        }
+    }
+}

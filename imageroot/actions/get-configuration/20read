@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import json
+import os
+import sys
+import agent
+
+env = dict(os.environ)
+if os.path.exists("environment"):
+    try:
+        env.update(agent.read_envfile("environment"))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read environment file: {ex}", file=sys.stderr)
+
+secret_vars = {}
+if os.path.exists("passwords.env"):
+    try:
+        secret_vars.update(agent.read_envfile("passwords.env"))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read passwords.env: {ex}", file=sys.stderr)
+
+custom_toml = ""
+if os.path.exists("runner-custom.toml"):
+    try:
+        with open("runner-custom.toml", "r", encoding="utf-8") as cf:
+            custom_toml = cf.read()
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read runner-custom.toml: {ex}", file=sys.stderr)
+
+gitlab_instances = []
+try:
+    rdb = agent.redis_connect(use_replica=True)
+    for prov in agent.list_service_providers(rdb, "gitlab", "http"):
+        mid = prov.get("module_id") or ""
+        host = prov.get("host") or ""
+        url = prov.get("url") or (f"https://{host}" if host else "")
+        ui_name = prov.get("ui_name") or ""
+        if not mid:
+            continue
+        if ui_name and host:
+            label = f"{ui_name} ({mid} - {host})"
+        elif host:
+            label = f"{mid} ({host})"
+        else:
+            label = mid
+        gitlab_instances.append({
+            "name": mid,
+            "label": label,
+            "value": mid,
+            "host": host,
+            "url": url,
+        })
+except Exception as ex:
+    print(agent.SD_WARNING + f"Failed to list cluster GitLab providers: {ex}", file=sys.stderr)
+
+module_id = env.get("MODULE_ID", "gitlab-runner1")
+default_mode = "cluster" if gitlab_instances else "manual"
+mode = env.get("RUNNER_MODE") or default_mode
+if mode not in ("cluster", "manual"):
+    mode = default_mode
+
+concurrent_raw = env.get("CONCURRENT", "4")
+check_interval_raw = env.get("CHECK_INTERVAL", "3")
+shm_raw = env.get("SHM_SIZE_MB", "256")
+
+config = {
+    "mode": mode,
+    "gitlab_instance": env.get("GITLAB_INSTANCE", ""),
+    "gitlab_instances_list": gitlab_instances,
+    "gitlab_url": env.get("GITLAB_URL", ""),
+    "runner_token_set": bool(secret_vars.get("RUNNER_TOKEN")),
+    "runner_description": env.get("RUNNER_DESCRIPTION") or f"NS8 Podman Runner ({module_id})",
+    "runner_tags": env.get("RUNNER_TAGS", ""),
+    "run_untagged": env.get("RUN_UNTAGGED", "True") == "True",
+    "protected_only": env.get("PROTECTED_ONLY", "False") == "True",
+    "concurrent": int(concurrent_raw) if str(concurrent_raw).isdigit() else 4,
+    "check_interval": int(check_interval_raw) if str(check_interval_raw).isdigit() else 3,
+    "default_image": env.get("DEFAULT_IMAGE", "docker.io/library/alpine:latest"),
+    "pull_policy": env.get("PULL_POLICY", "if-not-present"),
+    "expose_podman_socket": env.get("EXPOSE_PODMAN_SOCKET", "False") == "True",
+    "privileged": env.get("PRIVILEGED", "False") == "True",
+    "job_memory_limit": env.get("JOB_MEMORY_LIMIT", ""),
+    "job_cpu_limit": env.get("JOB_CPU_LIMIT", ""),
+    "shm_size_mb": int(shm_raw) if str(shm_raw).isdigit() else 256,
+    "custom_ca_cert_set": bool(secret_vars.get("CUSTOM_CA_CERT_B64")),
+    "custom_runner_toml": custom_toml,
+    "configured": bool(secret_vars.get("RUNNER_TOKEN") and env.get("GITLAB_URL")),
+}
+
+json.dump(config, fp=sys.stdout)

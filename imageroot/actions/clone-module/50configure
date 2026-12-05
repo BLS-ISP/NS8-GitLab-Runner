@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import json
+import os
+import sys
+import agent
+import agent.tasks
+
+request = json.load(sys.stdin)
+is_replace = bool(request.get("replace", False))
+
+mode = os.environ.get("RUNNER_MODE", "")
+gitlab_url = os.environ.get("GITLAB_URL", "")
+gitlab_instance = os.environ.get("GITLAB_INSTANCE", "")
+
+if mode and (gitlab_url or gitlab_instance):
+    payload = {
+        "mode": mode,
+        "gitlab_instance": gitlab_instance,
+        "gitlab_url": gitlab_url,
+        # When cloning a new parallel runner (replace=False) in cluster mode, mint a distinct runner token!
+        "force_reregister": (not is_replace and mode == "cluster"),
+    }
+    if not is_replace and mode == "cluster":
+        payload["runner_description"] = f"NS8 Podman Runner ({os.environ.get('MODULE_ID', 'gitlab-runner')})"
+
+    retval = agent.tasks.run(
+        agent_id=os.environ["AGENT_ID"],
+        action="configure-module",
+        data=payload,
+    )
+    agent.assert_exp(retval["exit_code"] == 0, "The configure-module subtask failed during clone!")

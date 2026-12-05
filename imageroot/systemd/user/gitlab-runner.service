@@ -1,0 +1,39 @@
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+[Unit]
+Description=GitLab CI/CD Runner (Isolated Rootless Podman)
+Wants=podman.socket
+After=podman.socket
+
+[Service]
+Environment=PODMAN_SYSTEMD_UNIT=%n
+EnvironmentFile=-%S/state/environment
+WorkingDirectory=%S/state
+Restart=always
+TimeoutStartSec=180
+TimeoutStopSec=70
+ExecStartPre=/bin/rm -f %t/gitlab-runner.pid %t/gitlab-runner.ctr-id
+ExecStartPre=/usr/local/bin/runagent ../bin/write-config
+ExecStart=/usr/bin/podman run \
+    --detach \
+    --name gitlab-runner \
+    --conmon-pidfile=%t/gitlab-runner.pid \
+    --cidfile=%t/gitlab-runner.ctr-id \
+    --cgroups=no-conmon \
+    --replace \
+    --network=slirp4netns:allow_host_loopback=true \
+    --security-opt label=disable \
+    --volume gitlab-runner-config:/etc/gitlab-runner:Z \
+    --volume gitlab-runner-cache:/cache:Z \
+    --volume %t/podman/podman.sock:/var/run/docker.sock \
+    ${GITLAB_RUNNER_IMAGE}
+ExecStop=/usr/bin/podman stop --ignore --cidfile %t/gitlab-runner.ctr-id -t 30
+ExecStopPost=/usr/bin/podman rm --ignore -f --cidfile %t/gitlab-runner.ctr-id
+PIDFile=%t/gitlab-runner.pid
+Type=forking
+
+[Install]
+WantedBy=default.target

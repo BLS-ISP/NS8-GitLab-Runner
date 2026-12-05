@@ -1,0 +1,14 @@
+#!/bin/bash
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+set -e
+exec 1>&2
+
+systemctl --user daemon-reload
+systemctl --user enable --now podman.socket
+systemctl --user enable gitlab-runner.service
+systemctl --user restart gitlab-runner.service

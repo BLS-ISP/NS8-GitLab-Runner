@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+
+#
+# Copyright (C) 2026 Nethesis S.r.l.
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+
+import base64
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from urllib.parse import urlsplit
+import agent
+
+
+def toml_str(value):
+    """Return a safely escaped TOML basic string using JSON string encoding."""
+    return json.dumps(str(value))
+
+
+env = dict(os.environ)
+if os.path.exists("environment"):
+    try:
+        env.update(agent.read_envfile("environment"))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read environment file: {ex}", file=sys.stderr)
+
+secret_vars = {}
+if os.path.exists("passwords.env"):
+    try:
+        secret_vars.update(agent.read_envfile("passwords.env"))
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read passwords.env: {ex}", file=sys.stderr)
+
+custom_toml = ""
+if os.path.exists("runner-custom.toml"):
+    try:
+        with open("runner-custom.toml", "r", encoding="utf-8") as cf:
+            custom_toml = cf.read().strip()
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to read runner-custom.toml: {ex}", file=sys.stderr)
+else:
+    with open("runner-custom.toml", "w", encoding="utf-8", newline="\n") as cf:
+        cf.write("")
+    os.chmod("runner-custom.toml", 0o600)
+
+# Ensure Podman volumes exist and locate gitlab-runner-config mountpoint
+subprocess.run(["podman", "volume", "create", "--ignore", "gitlab-runner-config"], check=True, stdout=subprocess.DEVNULL)
+subprocess.run(["podman", "volume", "create", "--ignore", "gitlab-runner-cache"], check=True, stdout=subprocess.DEVNULL)
+vol_insp = subprocess.run(
+    ["podman", "volume", "inspect", "-f", "{{.Mountpoint}}", "gitlab-runner-config"],
+    capture_output=True,
+    text=True,
+    check=True,
+)
+vol_dir = vol_insp.stdout.strip()
+certs_dir = os.path.join(vol_dir, "certs")
+os.makedirs(certs_dir, exist_ok=True)
+ca_cert_container_path = "/etc/gitlab-runner/certs/ca.crt"
+ca_cert_host_path = os.path.join(certs_dir, "ca.crt")
+
+has_custom_ca = False
+ca_b64 = secret_vars.get("CUSTOM_CA_CERT_B64", "").strip()
+if ca_b64:
+    try:
+        ca_pem = base64.b64decode(ca_b64.encode("ascii")).decode("utf-8")
+        with open(ca_cert_host_path, "w", encoding="utf-8", newline="\n") as caf:
+            caf.write(ca_pem)
+        os.chmod(ca_cert_host_path, 0o644)
+        has_custom_ca = True
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to decode CUSTOM_CA_CERT_B64: {ex}", file=sys.stderr)
+else:
+    if os.path.exists(ca_cert_host_path):
+        try:
+            os.remove(ca_cert_host_path)
+        except Exception as ex:
+            print(agent.SD_WARNING + f"Failed to remove old {ca_cert_host_path}: {ex}", file=sys.stderr)
+
+concurrent = int(env.get("CONCURRENT") or 4) if str(env.get("CONCURRENT") or "4").isdigit() else 4
+check_interval = int(env.get("CHECK_INTERVAL") or 3) if str(env.get("CHECK_INTERVAL") or "3").isdigit() else 3
+shm_mb = int(env.get("SHM_SIZE_MB") or 256) if str(env.get("SHM_SIZE_MB") or "256").isdigit() else 256
+shm_bytes = shm_mb * 1024 * 1024
+
+runner_token = (secret_vars.get("RUNNER_TOKEN") or "").strip()
+gitlab_url = (env.get("GITLAB_URL") or "").strip()
+runner_name = (env.get("RUNNER_DESCRIPTION") or f"NS8 Podman Runner ({env.get('MODULE_ID', 'gitlab-runner1')})").strip()
+default_image = (env.get("DEFAULT_IMAGE") or "docker.io/library/alpine:latest").strip()
+pull_policy = (env.get("PULL_POLICY") or "if-not-present").strip()
+if pull_policy not in ("always", "if-not-present", "never"):
+    pull_policy = "if-not-present"
+expose_socket = env.get("EXPOSE_PODMAN_SOCKET", "False") == "True"
+privileged = env.get("PRIVILEGED", "False") == "True"
+job_mem = (env.get("JOB_MEMORY_LIMIT") or "").strip()
+job_cpu = (env.get("JOB_CPU_LIMIT") or "").strip()
+
+# Preserve existing runner id / timestamps if token in volume config.toml matches
+vol_cfg_path = os.path.join(vol_dir, "config.toml")
+preserved_id = None
+preserved_obtained = None
+if os.path.exists(vol_cfg_path) and runner_token:
+    try:
+        old_txt = open(vol_cfg_path, "r", encoding="utf-8").read()
+        if f'token = {toml_str(runner_token)}' in old_txt:
+            m_id = re.search(r"^\s*id\s*=\s*(\d+)\s*$", old_txt, re.M)
+            if m_id:
+                preserved_id = int(m_id.group(1))
+            m_obt = re.search(r"^\s*token_obtained_at\s*=\s*(\S+)\s*$", old_txt, re.M)
+            if m_obt:
+                preserved_obtained = m_obt.group(1)
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Could not inspect previous config.toml: {ex}", file=sys.stderr)
+
+# Determine effective runner URL (fallback to host loopback when colocated on same node without DNS)
+effective_url = gitlab_url
+use_loopback_network = False
+if (
+    env.get("RUNNER_MODE") == "cluster"
+    and gitlab_url
+    and env.get("GITLAB_LOCAL_PORT")
+    and str(env.get("GITLAB_NODE_ID") or "") == str(env.get("NODE_ID") or "")
+):
+    hostname = urlsplit(gitlab_url).hostname or ""
+    dns_ok = False
+    if hostname:
+        try:
+            socket.getaddrinfo(hostname, 443)
+            dns_ok = True
+        except Exception:
+            dns_ok = False
+    if not dns_ok:
+        effective_url = f"http://10.0.2.2:{env['GITLAB_LOCAL_PORT']}"
+        use_loopback_network = True
+
+lines = [
+    "# Generated automatically by NethServer 8 GitLab Runner module",
+    f"concurrent = {concurrent}",
+    f"check_interval = {check_interval}",
+    'connection_max_age = "15m0s"',
+    "shutdown_timeout = 0",
+    "",
+    "[session_server]",
+    "  session_timeout = 1800",
+]
+
+if runner_token and effective_url:
+    volumes_list = ["/cache"]
+    if expose_socket:
+        volumes_list.append("/var/run/docker.sock:/var/run/docker.sock")
+    volumes_toml = "[" + ", ".join(toml_str(v) for v in volumes_list) + "]"
+
+    lines.extend([
+        "",
+        "[[runners]]",
+        f"  name = {toml_str(runner_name)}",
+        f"  url = {toml_str(effective_url)}",
+    ])
+    if use_loopback_network:
+        lines.append(f"  clone_url = {toml_str(effective_url)}")
+    if preserved_id is not None:
+        lines.append(f"  id = {preserved_id}")
+    lines.append(f"  token = {toml_str(runner_token)}")
+    if preserved_obtained:
+        lines.append(f"  token_obtained_at = {preserved_obtained}")
+    if has_custom_ca and effective_url.startswith("https://"):
+        lines.append(f'  "tls-ca-file" = {toml_str(ca_cert_container_path)}')
+    lines.extend([
+        '  executor = "docker"',
+        "  [runners.custom_build_dir]",
+        "  [runners.cache]",
+        "    MaxUploadedArchiveSize = 0",
+        "    [runners.cache.s3]",
+        "    [runners.cache.gcs]",
+        "    [runners.cache.azure]",
+        "  [runners.docker]",
+        '    host = "unix:///var/run/docker.sock"',
+        "    tls_verify = false",
+        f"    image = {toml_str(default_image)}",
+        f"    privileged = {'true' if privileged else 'false'}",
+        "    disable_entrypoint_overwrite = false",
+        "    oom_kill_disable = false",
+        "    disable_cache = false",
+        f"    volumes = {volumes_toml}",
+        f"    pull_policy = [{toml_str(pull_policy)}]",
+        f"    shm_size = {shm_bytes}",
+        "    network_mtu = 0",
+    ])
+    if job_mem:
+        lines.append(f"    memory = {toml_str(job_mem)}")
+    if job_cpu:
+        lines.append(f"    cpus = {toml_str(job_cpu)}")
+    if use_loopback_network:
+        lines.append('    network_mode = "slirp4netns:allow_host_loopback=true"')
+    if custom_toml:
+        lines.append("    # Custom [runners.docker] directives from runner-custom.toml")
+        for cline in custom_toml.splitlines():
+            lines.append(f"    {cline}")
+
+rendered = "\n".join(lines) + "\n"
+
+for target in ("config.toml", vol_cfg_path):
+    tmp = f"{target}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as tf:
+        tf.write(rendered)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, target)

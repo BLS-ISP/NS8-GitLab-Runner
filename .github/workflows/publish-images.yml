@@ -1,0 +1,71 @@
+name: "Publish images"
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+
+permissions:
+  packages: write
+  actions: read
+  contents: write
+  security-events: write
+
+jobs:
+  create-release:
+    name: "Ensure GitHub Release exists for SemVer tag"
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create GitHub Release if missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            if [[ "${TAG}" == *-* ]]; then
+              gh release create "${TAG}" --repo "${{ github.repository }}" --title "Release ${TAG}" --generate-notes --prerelease
+            else
+              gh release create "${TAG}" --repo "${{ github.repository }}" --title "Release ${TAG}" --generate-notes --latest
+            fi
+          fi
+
+  publish-images:
+    uses: NethServer/ns8-github-actions/.github/workflows/publish-branch.yml@v1
+    with:
+      imagetag: ${{ github.ref_name }}
+
+  module:
+    needs: [publish-images, create-release]
+    if: ${{ always() && needs.publish-images.result == 'success' && (needs.create-release.result == 'success' || needs.create-release.result == 'skipped') }}
+    uses: NethServer/ns8-github-actions/.github/workflows/module-info.yml@v1
+
+  tag-latest:
+    name: "Point :latest to newest stable release"
+    needs: [publish-images, module]
+    if: ${{ needs.module.outputs.release == 'stable' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update :latest tag in GHCR
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USER: ${{ github.actor }}
+          MODULE_OWNER: ${{ needs.module.outputs.owner }}
+          MODULE_NAME: ${{ needs.module.outputs.name }}
+          CURRENT_TAG: ${{ needs.module.outputs.tag }}
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q skopeo
+          trap 'skopeo logout ghcr.io || true' EXIT
+          skopeo login -u "${REGISTRY_USER}" --password-stdin ghcr.io <<<"${REGISTRY_TOKEN}"
+          skopeo copy "docker://ghcr.io/${MODULE_OWNER}/${MODULE_NAME}:${CURRENT_TAG}" "docker://ghcr.io/${MODULE_OWNER}/${MODULE_NAME}:latest"
+
+  trivy:
+    needs: module
+    if: ${{ needs.module.outputs.release == 'stable' || needs.module.outputs.release == 'latest' || github.event_name == 'workflow_dispatch' }}
+    uses: NethServer/ns8-github-actions/.github/workflows/scan-with-trivy.yml@v1
+    with:
+      images: ${{ needs.module.outputs.images }}

@@ -1,0 +1,104 @@
+{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "get-configuration output",
+    "$id": "http://nethserver.org/json-schema/task/output/gitlab-runner/get-configuration",
+    "description": "Get NS8 GitLab Runner configuration",
+    "examples": [
+        {
+            "mode": "cluster",
+            "gitlab_instance": "gitlab1",
+            "gitlab_instances_list": [
+                {
+                    "name": "gitlab1",
+                    "label": "gitlab1 (git.example.org)",
+                    "value": "gitlab1",
+                    "host": "git.example.org",
+                    "url": "https://git.example.org"
+                }
+            ],
+            "gitlab_url": "https://git.example.org",
+            "runner_token_set": true,
+            "runner_description": "NS8 Podman Runner (gitlab-runner1)",
+            "runner_tags": "linux,podman",
+            "run_untagged": true,
+            "protected_only": false,
+            "concurrent": 4,
+            "check_interval": 3,
+            "default_image": "docker.io/library/alpine:latest",
+            "pull_policy": "if-not-present",
+            "expose_podman_socket": false,
+            "privileged": false,
+            "job_memory_limit": "",
+            "job_cpu_limit": "",
+            "shm_size_mb": 256,
+            "custom_ca_cert_set": false,
+            "custom_runner_toml": "",
+            "configured": true
+        }
+    ],
+    "type": "object",
+    "required": [
+        "mode",
+        "gitlab_instance",
+        "gitlab_instances_list",
+        "gitlab_url",
+        "runner_token_set",
+        "runner_description",
+        "runner_tags",
+        "run_untagged",
+        "protected_only",
+        "concurrent",
+        "check_interval",
+        "default_image",
+        "pull_policy",
+        "expose_podman_socket",
+        "privileged",
+        "job_memory_limit",
+        "job_cpu_limit",
+        "shm_size_mb",
+        "custom_ca_cert_set",
+        "custom_runner_toml",
+        "configured"
+    ],
+    "properties": {
+        "mode": {
+            "type": "string",
+            "enum": ["cluster", "manual"]
+        },
+        "gitlab_instance": {
+            "type": "string"
+        },
+        "gitlab_instances_list": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["name", "label", "value", "host", "url"],
+                "properties": {
+                    "name": { "type": "string" },
+                    "label": { "type": "string" },
+                    "value": { "type": "string" },
+                    "host": { "type": "string" },
+                    "url": { "type": "string" }
+                }
+            }
+        },
+        "gitlab_url": { "type": "string" },
+        "runner_token_set": { "type": "boolean" },
+        "runner_description": { "type": "string" },
+        "runner_tags": { "type": "string" },
+        "run_untagged": { "type": "boolean" },
+        "protected_only": { "type": "boolean" },
+        "concurrent": { "type": "integer" },
+        "check_interval": { "type": "integer" },
+        "default_image": { "type": "string" },
+        "pull_policy": { "type": "string" },
+        "expose_podman_socket": { "type": "boolean" },
+        "privileged": { "type": "boolean" },
+        "job_memory_limit": { "type": "string" },
+        "job_cpu_limit": { "type": "string" },
+        "shm_size_mb": { "type": "integer" },
+        "custom_ca_cert_set": { "type": "boolean" },
+        "custom_runner_toml": { "type": "string" },
+        "configured": { "type": "boolean" }
+    }
+}

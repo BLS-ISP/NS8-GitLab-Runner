@@ -1,0 +1,23 @@
+{
+  "name": "GitLab Runner",
+  "upstream_name": "GitLab Runner",
+  "description": {
+    "en": "Isolated rootless GitLab CI/CD Runner with Podman executor for multi-instance and multi-node scaling",
+    "de": "Isolierter Rootless-GitLab-CI/CD-Runner mit Podman-Executor zur Multi-Instanz- und Multi-Node-Skalierung"
+  },
+  "categories": ["development"],
+  "authors": [
+    {
+      "name": "BLS-ISP",
+      "email": "info@bls-isp.de"
+    }
+  ],
+  "docs": {
+    "documentation_url": "https://github.com/BLS-ISP/NS8-GitLab-Runner",
+    "bug_url": "https://github.com/BLS-ISP/NS8-GitLab-Runner/issues",
+    "code_url": "https://github.com/BLS-ISP/NS8-GitLab-Runner",
+    "terms_url": "https://github.com/BLS-ISP/NS8-GitLab-Runner#data-privacy--terms",
+    "relnotes_url": "https://github.com/BLS-ISP/NS8-GitLab-Runner/releases"
+  },
+  "source": "ghcr.io/bls-isp/gitlab-runner"
+}
