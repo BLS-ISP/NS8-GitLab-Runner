@@ -11,6 +11,7 @@
             "runner_tags": "linux,podman",
             "run_untagged": true,
             "protected_only": false,
+            "tls_skip_verify": false,
             "concurrent": 4,
             "check_interval": 3,
             "default_image": "docker.io/library/alpine:latest",
@@ -28,7 +29,7 @@
         "mode": {
             "type": "string",
             "enum": ["cluster", "manual"],
-            "description": "Connection mode: cluster (zero-touch with NS8 GitLab) or manual (any GitLab URL + glrt- token)"
+            "description": "Connection mode: cluster (zero-touch with NS8 GitLab) or manual (GitLab URL + authentication or registration token)"
         },
         "gitlab_instance": {
             "type": "string",
@@ -40,7 +41,12 @@
         },
         "runner_token": {
             "type": "string",
-            "description": "Runner authentication token (glrt-...) when mode is manual"
+            "description": "Runner authentication token (glrt-...) or legacy registration token when mode is manual"
+        },
+        "tls_skip_verify": {
+            "type": "boolean",
+            "default": false,
+            "description": "Accept self-signed TLS certificates from the GitLab server"
         },
         "force_reregister": {
             "type": "boolean",
@@ -55,15 +61,15 @@
         "runner_tags": {
             "type": "string",
             "maxLength": 512,
-            "description": "Comma-separated CI/CD runner tags (used during cluster auto-registration)"
+            "description": "Comma-separated CI/CD runner tags (used during cluster or registration-token setup)"
         },
         "run_untagged": {
             "type": "boolean",
-            "description": "Pick up untagged CI jobs (used during cluster auto-registration)"
+            "description": "Pick up untagged CI jobs (used during cluster or registration-token setup)"
         },
         "protected_only": {
             "type": "boolean",
-            "description": "Run jobs only on protected branches/tags (used during cluster auto-registration)"
+            "description": "Run jobs only on protected branches/tags (used during cluster or registration-token setup)"
         },
         "concurrent": {
             "type": "integer",

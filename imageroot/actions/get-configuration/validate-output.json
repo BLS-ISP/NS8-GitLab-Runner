@@ -13,11 +13,16 @@
                     "label": "gitlab1 (git.example.org)",
                     "value": "gitlab1",
                     "host": "git.example.org",
-                    "url": "https://git.example.org"
+                    "url": "https://git.example.org",
+                    "compatible": true,
+                    "has_runneradm": true
                 }
             ],
             "gitlab_url": "https://git.example.org",
             "runner_token_set": true,
+            "cluster_token_set": true,
+            "manual_token_set": false,
+            "tls_skip_verify": false,
             "runner_description": "NS8 Podman Runner (gitlab-runner1)",
             "runner_tags": "linux,podman",
             "run_untagged": true,
@@ -33,7 +38,8 @@
             "shm_size_mb": 256,
             "custom_ca_cert_set": false,
             "custom_runner_toml": "",
-            "configured": true
+            "configured": true,
+            "runner_active": true
         }
     ],
     "type": "object",
@@ -43,6 +49,9 @@
         "gitlab_instances_list",
         "gitlab_url",
         "runner_token_set",
+        "cluster_token_set",
+        "manual_token_set",
+        "tls_skip_verify",
         "runner_description",
         "runner_tags",
         "run_untagged",
@@ -58,7 +67,8 @@
         "shm_size_mb",
         "custom_ca_cert_set",
         "custom_runner_toml",
-        "configured"
+        "configured",
+        "runner_active"
     ],
     "properties": {
         "mode": {
@@ -72,18 +82,23 @@
             "type": "array",
             "items": {
                 "type": "object",
-                "required": ["name", "label", "value", "host", "url"],
+                "required": ["name", "label", "value", "host", "url", "compatible", "has_runneradm"],
                 "properties": {
                     "name": { "type": "string" },
                     "label": { "type": "string" },
                     "value": { "type": "string" },
                     "host": { "type": "string" },
-                    "url": { "type": "string" }
+                    "url": { "type": "string" },
+                    "compatible": { "type": "boolean" },
+                    "has_runneradm": { "type": "boolean" }
                 }
             }
         },
         "gitlab_url": { "type": "string" },
         "runner_token_set": { "type": "boolean" },
+        "cluster_token_set": { "type": "boolean" },
+        "manual_token_set": { "type": "boolean" },
+        "tls_skip_verify": { "type": "boolean" },
         "runner_description": { "type": "string" },
         "runner_tags": { "type": "string" },
         "run_untagged": { "type": "boolean" },
@@ -99,6 +114,7 @@
         "shm_size_mb": { "type": "integer" },
         "custom_ca_cert_set": { "type": "boolean" },
         "custom_runner_toml": { "type": "string" },
-        "configured": { "type": "boolean" }
+        "configured": { "type": "boolean" },
+        "runner_active": { "type": "boolean" }
     }
 }

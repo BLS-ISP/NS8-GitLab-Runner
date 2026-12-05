@@ -9,7 +9,9 @@ import base64
 import json
 import os
 import re
+import secrets
 import socket
+import ssl
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -19,6 +21,46 @@ import agent
 def toml_str(value):
     """Return a safely escaped TOML basic string using JSON string encoding."""
     return json.dumps(str(value))
+
+
+def fetch_peer_cert_chain_pem(hostname, port=443):
+    """Fetch the TLS certificate chain (PEM) presented by hostname:port using SNI."""
+    if os.path.exists("/usr/bin/openssl"):
+        try:
+            proc = subprocess.run(
+                [
+                    "/usr/bin/openssl",
+                    "s_client",
+                    "-showcerts",
+                    "-servername",
+                    hostname,
+                    "-connect",
+                    f"{hostname}:{port}",
+                ],
+                input="",
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+            certs = re.findall(
+                r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
+                proc.stdout,
+                flags=re.S,
+            )
+            if certs:
+                return "\n".join(certs) + "\n"
+        except Exception as ex:
+            print(agent.SD_WARNING + f"openssl s_client cert fetch failed for {hostname}:{port}: {ex}", file=sys.stderr)
+
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((hostname, port), timeout=8) as sock:
+        with ctx.wrap_socket(sock, server_hostname=hostname) as ssock:
+            der_cert = ssock.getpeercert(binary_form=True)
+            if der_cert:
+                return ssl.DER_cert_to_PEM_cert(der_cert)
+    return ""
 
 
 env = dict(os.environ)
@@ -59,26 +101,16 @@ vol_insp = subprocess.run(
 vol_dir = vol_insp.stdout.strip()
 certs_dir = os.path.join(vol_dir, "certs")
 os.makedirs(certs_dir, exist_ok=True)
-ca_cert_container_path = "/etc/gitlab-runner/certs/ca.crt"
-ca_cert_host_path = os.path.join(certs_dir, "ca.crt")
 
-has_custom_ca = False
-ca_b64 = secret_vars.get("CUSTOM_CA_CERT_B64", "").strip()
-if ca_b64:
+# Ensure persistent .runner_system_id exists in the volume
+sys_id_path = os.path.join(vol_dir, ".runner_system_id")
+if not os.path.exists(sys_id_path):
     try:
-        ca_pem = base64.b64decode(ca_b64.encode("ascii")).decode("utf-8")
-        with open(ca_cert_host_path, "w", encoding="utf-8", newline="\n") as caf:
-            caf.write(ca_pem)
-        os.chmod(ca_cert_host_path, 0o644)
-        has_custom_ca = True
+        with open(sys_id_path, "w", encoding="utf-8", newline="\n") as sf:
+            sf.write(f"s_{secrets.token_hex(6)}\n")
+        os.chmod(sys_id_path, 0o600)
     except Exception as ex:
-        print(agent.SD_WARNING + f"Failed to decode CUSTOM_CA_CERT_B64: {ex}", file=sys.stderr)
-else:
-    if os.path.exists(ca_cert_host_path):
-        try:
-            os.remove(ca_cert_host_path)
-        except Exception as ex:
-            print(agent.SD_WARNING + f"Failed to remove old {ca_cert_host_path}: {ex}", file=sys.stderr)
+        print(agent.SD_WARNING + f"Could not initialize .runner_system_id: {ex}", file=sys.stderr)
 
 concurrent = int(env.get("CONCURRENT") or 4) if str(env.get("CONCURRENT") or "4").isdigit() else 4
 check_interval = int(env.get("CHECK_INTERVAL") or 3) if str(env.get("CHECK_INTERVAL") or "3").isdigit() else 3
@@ -103,8 +135,9 @@ preserved_id = None
 preserved_obtained = None
 if os.path.exists(vol_cfg_path) and runner_token:
     try:
-        old_txt = open(vol_cfg_path, "r", encoding="utf-8").read()
-        if f'token = {toml_str(runner_token)}' in old_txt:
+        with open(vol_cfg_path, "r", encoding="utf-8") as old_f:
+            old_txt = old_f.read()
+        if f"token = {toml_str(runner_token)}" in old_txt:
             m_id = re.search(r"^\s*id\s*=\s*(\d+)\s*$", old_txt, re.M)
             if m_id:
                 preserved_id = int(m_id.group(1))
@@ -114,26 +147,94 @@ if os.path.exists(vol_cfg_path) and runner_token:
     except Exception as ex:
         print(agent.SD_WARNING + f"Could not inspect previous config.toml: {ex}", file=sys.stderr)
 
-# Determine effective runner URL (fallback to host loopback when colocated on same node without DNS)
+# Detect colocated NS8 GitLab instance on the same node to bypass Hairpin NAT and self-signed TLS
+local_node_id = str(env.get("NODE_ID") or "").strip()
+local_port = str(env.get("GITLAB_LOCAL_PORT") or "").strip()
+gitlab_node_id = str(env.get("GITLAB_NODE_ID") or "").strip()
+orig_parsed = urlsplit(gitlab_url) if gitlab_url else None
+orig_hostname = (orig_parsed.hostname or "") if orig_parsed else ""
+colocated_registry_host = ""
+remote_cluster_self_signed = False
+
+if gitlab_url:
+    try:
+        rdb = agent.redis_connect(use_replica=True)
+        target_mid = (env.get("GITLAB_INSTANCE") or "").strip()
+        if target_mid:
+            if not local_port:
+                local_port = (rdb.hget(f"module/{target_mid}/environment", "GITLAB_NGINX_PORT") or "").strip()
+            if not gitlab_node_id:
+                gitlab_node_id = str(rdb.hget("cluster/module_node", target_mid) or "").strip()
+            colocated_registry_host = (rdb.hget(f"module/{target_mid}/environment", "GITLAB_REGISTRY_HOST") or "").strip()
+            if gitlab_node_id and gitlab_node_id != local_node_id:
+                le_flag = (rdb.hget(f"module/{target_mid}/environment", "TRAEFIK_LETS_ENCRYPT") or "").strip()
+                if le_flag == "False":
+                    remote_cluster_self_signed = True
+        elif orig_hostname and orig_parsed.port is None and orig_parsed.path in ("", "/"):
+            module_nodes = rdb.hgetall("cluster/module_node") or {}
+            for mid, mnode in module_nodes.items():
+                if re.match(r"^gitlab[0-9]+$", mid) and str(mnode) == local_node_id:
+                    mhost = (rdb.hget(f"module/{mid}/environment", "HOST") or "").strip()
+                    mport = (rdb.hget(f"module/{mid}/environment", "GITLAB_NGINX_PORT") or "").strip()
+                    if mhost and mport and mhost.lower() == orig_hostname.lower():
+                        local_port = mport
+                        gitlab_node_id = local_node_id
+                        colocated_registry_host = (rdb.hget(f"module/{mid}/environment", "GITLAB_REGISTRY_HOST") or "").strip()
+                        break
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Could not query Redis for GitLab topology: {ex}", file=sys.stderr)
+
 effective_url = gitlab_url
 use_loopback_network = False
-if (
-    env.get("RUNNER_MODE") == "cluster"
-    and gitlab_url
-    and env.get("GITLAB_LOCAL_PORT")
-    and str(env.get("GITLAB_NODE_ID") or "") == str(env.get("NODE_ID") or "")
-):
-    hostname = urlsplit(gitlab_url).hostname or ""
-    dns_ok = False
-    if hostname:
+auto_extra_hosts = []
+
+if gitlab_url and local_port and local_node_id and gitlab_node_id == local_node_id:
+    effective_url = f"http://10.0.2.2:{local_port}"
+    use_loopback_network = True
+    if orig_hostname:
+        auto_extra_hosts.append(f"{orig_hostname}:10.0.2.2")
+    if colocated_registry_host and colocated_registry_host != orig_hostname:
+        auto_extra_hosts.append(f"{colocated_registry_host}:10.0.2.2")
+
+# Configure Custom CA or automatic self-signed TLS trust when effective_url uses HTTPS
+ca_cert_host_path = os.path.join(certs_dir, "ca.crt")
+tls_ca_container_path = ""
+tls_skip_verify = (env.get("TLS_SKIP_VERIFY", "False") == "True") or remote_cluster_self_signed
+
+ca_b64 = secret_vars.get("CUSTOM_CA_CERT_B64", "").strip()
+if ca_b64:
+    try:
+        ca_pem = base64.b64decode(ca_b64.encode("ascii")).decode("utf-8")
+        with open(ca_cert_host_path, "w", encoding="utf-8", newline="\n") as caf:
+            caf.write(ca_pem)
+        os.chmod(ca_cert_host_path, 0o644)
+        tls_ca_container_path = "/etc/gitlab-runner/certs/ca.crt"
+    except Exception as ex:
+        print(agent.SD_WARNING + f"Failed to decode CUSTOM_CA_CERT_B64: {ex}", file=sys.stderr)
+else:
+    if os.path.exists(ca_cert_host_path):
         try:
-            socket.getaddrinfo(hostname, 443)
-            dns_ok = True
-        except Exception:
-            dns_ok = False
-    if not dns_ok:
-        effective_url = f"http://10.0.2.2:{env['GITLAB_LOCAL_PORT']}"
-        use_loopback_network = True
+            os.remove(ca_cert_host_path)
+        except Exception as ex:
+            print(agent.SD_WARNING + f"Failed to remove old {ca_cert_host_path}: {ex}", file=sys.stderr)
+
+if not tls_ca_container_path and tls_skip_verify and effective_url.startswith("https://"):
+    eff_parsed = urlsplit(effective_url)
+    eff_host = eff_parsed.hostname or ""
+    eff_port = eff_parsed.port or 443
+    if eff_host:
+        host_cert_path = os.path.join(certs_dir, f"{eff_host}.crt")
+        try:
+            fetched_pem = fetch_peer_cert_chain_pem(eff_host, eff_port)
+            if fetched_pem:
+                with open(host_cert_path, "w", encoding="utf-8", newline="\n") as hcf:
+                    hcf.write(fetched_pem)
+                os.chmod(host_cert_path, 0o644)
+                tls_ca_container_path = f"/etc/gitlab-runner/certs/{eff_host}.crt"
+        except Exception as ex:
+            print(agent.SD_WARNING + f"Could not auto-fetch TLS certificate from {eff_host}:{eff_port}: {ex}", file=sys.stderr)
+            if os.path.exists(host_cert_path):
+                tls_ca_container_path = f"/etc/gitlab-runner/certs/{eff_host}.crt"
 
 lines = [
     "# Generated automatically by NethServer 8 GitLab Runner module",
@@ -151,12 +252,14 @@ if runner_token and effective_url:
     if expose_socket:
         volumes_list.append("/var/run/docker.sock:/var/run/docker.sock")
     volumes_toml = "[" + ", ".join(toml_str(v) for v in volumes_list) + "]"
+    req_concurrency = min(max(concurrent, 1), 4)
 
     lines.extend([
         "",
         "[[runners]]",
         f"  name = {toml_str(runner_name)}",
         f"  url = {toml_str(effective_url)}",
+        f"  request_concurrency = {req_concurrency}",
     ])
     if use_loopback_network:
         lines.append(f"  clone_url = {toml_str(effective_url)}")
@@ -165,8 +268,10 @@ if runner_token and effective_url:
     lines.append(f"  token = {toml_str(runner_token)}")
     if preserved_obtained:
         lines.append(f"  token_obtained_at = {preserved_obtained}")
-    if has_custom_ca and effective_url.startswith("https://"):
-        lines.append(f'  "tls-ca-file" = {toml_str(ca_cert_container_path)}')
+    if tls_ca_container_path and effective_url.startswith("https://"):
+        lines.append(f"  tls-ca-file = {toml_str(tls_ca_container_path)}")
+    if tls_skip_verify and effective_url.startswith("https://"):
+        lines.append('  environment = ["GIT_SSL_NO_VERIFY=true"]')
     lines.extend([
         '  executor = "docker"',
         "  [runners.custom_build_dir]",
@@ -194,6 +299,9 @@ if runner_token and effective_url:
         lines.append(f"    cpus = {toml_str(job_cpu)}")
     if use_loopback_network:
         lines.append('    network_mode = "slirp4netns:allow_host_loopback=true"')
+    if auto_extra_hosts and "extra_hosts" not in custom_toml:
+        extra_hosts_toml = "[" + ", ".join(toml_str(h) for h in auto_extra_hosts) + "]"
+        lines.append(f"    extra_hosts = {extra_hosts_toml}")
     if custom_toml:
         lines.append("    # Custom [runners.docker] directives from runner-custom.toml")
         for cline in custom_toml.splitlines():
