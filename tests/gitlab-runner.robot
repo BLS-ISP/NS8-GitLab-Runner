@@ -12,7 +12,7 @@ Check if gitlab-runner is installed correctly
 Check if gitlab-runner can be configured
     ${tok1} =    Evaluate    "glrt-" + "TestSecret99"
     Set Suite Variable    ${tok1}
-    ${payload} =    Evaluate    shlex.quote(json.dumps({"mode": "manual", "gitlab_url": "https://git.example.org", "runner_token": $tok1, "runner_description": "NS8 Scale Runner", "concurrent": 8, "check_interval": 5, "default_image": "docker.io/library/alpine:3.21", "pull_policy": "if-not-present", "expose_podman_socket": True, "privileged": False, "job_memory_limit": "2g", "job_cpu_limit": "2", "shm_size_mb": 512, "custom_runner_toml": "extra_hosts = [\"git.example.org:10.0.2.2\"]"}))    modules=json,shlex
+    ${payload} =    Evaluate    shlex.quote(json.dumps({"mode": "manual", "gitlab_url": "https://git.example.org", "runner_token": $tok1, "runner_description": "NS8 Scale Runner", "concurrent": 8, "check_interval": 5, "default_image": "docker.io/library/alpine:3.21", "pull_policy": "if-not-present", "expose_podman_socket": True, "privileged": False, "job_memory_limit": "2g", "job_cpu_limit": "2", "shm_size_mb": 512, "custom_runner_toml": 'extra_hosts = ["git.example.org:10.0.2.2"]'}))    modules=json,shlex
     ${rc} =    Execute Command    api-cli run module/${module_id}/configure-module --data ${payload}
     ...    return_rc=True  return_stdout=False
     Should Be Equal As Integers    ${rc}  0
