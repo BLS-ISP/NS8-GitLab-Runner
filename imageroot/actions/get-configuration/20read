@@ -7,6 +7,8 @@
 
 import json
 import os
+import re
+import subprocess
 import sys
 import agent
 
@@ -33,47 +35,99 @@ if os.path.exists("runner-custom.toml"):
         print(agent.SD_WARNING + f"Failed to read runner-custom.toml: {ex}", file=sys.stderr)
 
 gitlab_instances = []
+seen_mids = set()
 try:
     rdb = agent.redis_connect(use_replica=True)
-    for prov in agent.list_service_providers(rdb, "gitlab", "http"):
-        mid = prov.get("module_id") or ""
-        host = prov.get("host") or ""
-        url = prov.get("url") or (f"https://{host}" if host else "")
-        ui_name = prov.get("ui_name") or ""
-        if not mid:
-            continue
+
+    def build_instance_entry(mid, host="", url="", ui_name=""):
+        if not host:
+            host = (rdb.hget(f"module/{mid}/environment", "HOST") or "").strip()
+        if not url and host:
+            url = f"https://{host}"
+        if not ui_name:
+            ui_name = (rdb.get(f"module/{mid}/ui_name") or "").strip()
+        has_runneradm = bool(rdb.sismember(f"module/{mid}/roles/runneradm", "create-runner-token"))
+        compatible = bool(has_runneradm and host)
         if ui_name and host:
             label = f"{ui_name} ({mid} - {host})"
         elif host:
             label = f"{mid} ({host})"
+        elif ui_name:
+            label = f"{ui_name} ({mid})"
         else:
             label = mid
-        gitlab_instances.append({
+        return {
             "name": mid,
             "label": label,
             "value": mid,
             "host": host,
             "url": url,
-        })
+            "compatible": compatible,
+            "has_runneradm": has_runneradm,
+        }
+
+    for prov in agent.list_service_providers(rdb, "gitlab", "http"):
+        mid = (prov.get("module_id") or "").strip()
+        if not mid or mid in seen_mids:
+            continue
+        seen_mids.add(mid)
+        gitlab_instances.append(
+            build_instance_entry(
+                mid=mid,
+                host=(prov.get("host") or "").strip(),
+                url=(prov.get("url") or "").strip(),
+                ui_name=(prov.get("ui_name") or "").strip(),
+            )
+        )
+
+    # Also discover installed NS8 GitLab instances not yet advertising srv/http/gitlab
+    # (for example, instances awaiting update to v1.2.1+ or awaiting initial domain setup)
+    module_nodes = rdb.hgetall("cluster/module_node") or {}
+    for mid in sorted(module_nodes.keys()):
+        if re.match(r"^gitlab[0-9]+$", mid) and mid not in seen_mids:
+            seen_mids.add(mid)
+            gitlab_instances.append(build_instance_entry(mid=mid))
 except Exception as ex:
-    print(agent.SD_WARNING + f"Failed to list cluster GitLab providers: {ex}", file=sys.stderr)
+    print(agent.SD_WARNING + f"Failed to list cluster GitLab instances: {ex}", file=sys.stderr)
 
 module_id = env.get("MODULE_ID", "gitlab-runner1")
+saved_mode = (env.get("RUNNER_MODE") or "").strip()
 default_mode = "cluster" if gitlab_instances else "manual"
-mode = env.get("RUNNER_MODE") or default_mode
-if mode not in ("cluster", "manual"):
-    mode = default_mode
+mode = saved_mode if saved_mode in ("cluster", "manual") else default_mode
+
+active_token = (secret_vars.get("RUNNER_TOKEN") or "").strip()
+cluster_tok = (
+    secret_vars.get("CLUSTER_RUNNER_TOKEN")
+    or (active_token if saved_mode == "cluster" else "")
+).strip()
+manual_tok = (
+    secret_vars.get("MANUAL_RUNNER_TOKEN")
+    or (active_token if saved_mode == "manual" else "")
+).strip()
 
 concurrent_raw = env.get("CONCURRENT", "4")
 check_interval_raw = env.get("CHECK_INTERVAL", "3")
 shm_raw = env.get("SHM_SIZE_MB", "256")
+pull_policy = (env.get("PULL_POLICY") or "if-not-present").strip()
+if pull_policy not in ("always", "if-not-present", "never"):
+    pull_policy = "if-not-present"
+
+runner_active = False
+try:
+    act = subprocess.run(["systemctl", "--user", "is-active", "--quiet", "gitlab-runner.service"])
+    runner_active = act.returncode == 0
+except Exception as ex:
+    print(agent.SD_WARNING + f"Could not check gitlab-runner.service state: {ex}", file=sys.stderr)
 
 config = {
     "mode": mode,
     "gitlab_instance": env.get("GITLAB_INSTANCE", ""),
     "gitlab_instances_list": gitlab_instances,
     "gitlab_url": env.get("GITLAB_URL", ""),
-    "runner_token_set": bool(secret_vars.get("RUNNER_TOKEN")),
+    "runner_token_set": bool(active_token),
+    "cluster_token_set": bool(cluster_tok),
+    "manual_token_set": bool(manual_tok),
+    "tls_skip_verify": env.get("TLS_SKIP_VERIFY", "False") == "True",
     "runner_description": env.get("RUNNER_DESCRIPTION") or f"NS8 Podman Runner ({module_id})",
     "runner_tags": env.get("RUNNER_TAGS", ""),
     "run_untagged": env.get("RUN_UNTAGGED", "True") == "True",
@@ -81,7 +135,7 @@ config = {
     "concurrent": int(concurrent_raw) if str(concurrent_raw).isdigit() else 4,
     "check_interval": int(check_interval_raw) if str(check_interval_raw).isdigit() else 3,
     "default_image": env.get("DEFAULT_IMAGE", "docker.io/library/alpine:latest"),
-    "pull_policy": env.get("PULL_POLICY", "if-not-present"),
+    "pull_policy": pull_policy,
     "expose_podman_socket": env.get("EXPOSE_PODMAN_SOCKET", "False") == "True",
     "privileged": env.get("PRIVILEGED", "False") == "True",
     "job_memory_limit": env.get("JOB_MEMORY_LIMIT", ""),
@@ -89,7 +143,8 @@ config = {
     "shm_size_mb": int(shm_raw) if str(shm_raw).isdigit() else 256,
     "custom_ca_cert_set": bool(secret_vars.get("CUSTOM_CA_CERT_B64")),
     "custom_runner_toml": custom_toml,
-    "configured": bool(secret_vars.get("RUNNER_TOKEN") and env.get("GITLAB_URL")),
+    "configured": bool(active_token and env.get("GITLAB_URL")),
+    "runner_active": runner_active,
 }
 
 json.dump(config, fp=sys.stdout)

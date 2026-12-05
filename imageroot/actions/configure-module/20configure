@@ -8,6 +8,7 @@
 import base64
 import json
 import os
+import re
 import sys
 from urllib.parse import urlsplit
 import agent
@@ -28,6 +29,15 @@ if os.path.exists(passwords_file):
         secret_vars.update(agent.read_envfile(passwords_file))
     except Exception as ex:
         print(agent.SD_WARNING + f"Failed to read {passwords_file}: {ex}", file=sys.stderr)
+
+# Backfill mode-specific token keys when upgrading from 1.0.0/1.0.1
+prev_mode = (env.get("RUNNER_MODE") or "").strip()
+legacy_tok = (secret_vars.get("RUNNER_TOKEN") or "").strip()
+if legacy_tok:
+    if prev_mode == "cluster" and not secret_vars.get("CLUSTER_RUNNER_TOKEN"):
+        secret_vars["CLUSTER_RUNNER_TOKEN"] = legacy_tok
+    elif prev_mode == "manual" and not secret_vars.get("MANUAL_RUNNER_TOKEN"):
+        secret_vars["MANUAL_RUNNER_TOKEN"] = legacy_tok
 
 
 def get_str(key, env_key, default=""):
@@ -56,19 +66,46 @@ def get_int(key, env_key, default):
 
 mode = get_str("mode", "RUNNER_MODE", "manual")
 gitlab_instance = get_str("gitlab_instance", "GITLAB_INSTANCE", "")
-gitlab_url = get_str("gitlab_url", "GITLAB_URL", "").rstrip("/")
-new_runner_token = str(data.get("runner_token") or "").replace("\r", "").replace("\n", "").strip()
+gitlab_url = get_str("gitlab_url", "GITLAB_URL", "")
+raw_token_input = str(data.get("runner_token") or "").strip()
+
+# Support pasting a full `gitlab-runner register --url ... --token ...` snippet
+if raw_token_input and ("--token" in raw_token_input or "--registration-token" in raw_token_input):
+    if not gitlab_url:
+        m_url = re.search(r"--url(?:=|\s+)['\"]?([^\s'\"]+)", raw_token_input)
+        if m_url:
+            gitlab_url = m_url.group(1).strip()
+    m_tok = re.search(r"--(?:registration-)?token(?:=|\s+)['\"]?([^\s'\"]+)", raw_token_input)
+    if m_tok:
+        raw_token_input = m_tok.group(1).strip()
+
+new_runner_token = raw_token_input.replace("\r", "").replace("\n", "").strip().strip("'\"")
+
+if mode == "manual" and gitlab_url:
+    gitlab_url = gitlab_url.strip().strip("'\"")
+    if "://" not in gitlab_url:
+        gitlab_url = f"https://{gitlab_url}"
+    gitlab_url = re.sub(r"/(?:admin|-)/*runners(?:[/?#].*)?$", "", gitlab_url)
+    gitlab_url = gitlab_url.rstrip("/")
+
+tls_skip_verify = get_bool("tls_skip_verify", "TLS_SKIP_VERIFY", False)
 force_reregister = bool(data.get("force_reregister", False))
 
 module_id = env.get("MODULE_ID", "gitlab-runner1")
-runner_description = get_str("runner_description", "RUNNER_DESCRIPTION", f"NS8 Podman Runner ({module_id})") or f"NS8 Podman Runner ({module_id})"
+runner_description = (
+    get_str("runner_description", "RUNNER_DESCRIPTION", f"NS8 Podman Runner ({module_id})")
+    or f"NS8 Podman Runner ({module_id})"
+)
 runner_tags = get_str("runner_tags", "RUNNER_TAGS", "")
 run_untagged = get_bool("run_untagged", "RUN_UNTAGGED", True)
 protected_only = get_bool("protected_only", "PROTECTED_ONLY", False)
 
 concurrent = get_int("concurrent", "CONCURRENT", 4)
 check_interval = get_int("check_interval", "CHECK_INTERVAL", 3)
-default_image = get_str("default_image", "DEFAULT_IMAGE", "docker.io/library/alpine:latest") or "docker.io/library/alpine:latest"
+default_image = (
+    get_str("default_image", "DEFAULT_IMAGE", "docker.io/library/alpine:latest")
+    or "docker.io/library/alpine:latest"
+)
 pull_policy = get_str("pull_policy", "PULL_POLICY", "if-not-present")
 if pull_policy not in ("always", "if-not-present", "never"):
     pull_policy = "if-not-present"
@@ -84,7 +121,14 @@ clear_custom_ca_cert = bool(data.get("clear_custom_ca_cert", False))
 
 validation_errors = []
 
-if mode == "cluster":
+if mode not in ("cluster", "manual"):
+    validation_errors.append({
+        "field": "mode",
+        "parameter": "mode",
+        "value": mode,
+        "error": "invalid_mode",
+    })
+elif mode == "cluster":
     if not gitlab_instance:
         validation_errors.append({
             "field": "gitlab_instance",
@@ -102,7 +146,11 @@ else:
         })
     else:
         parsed_url = urlsplit(gitlab_url)
-        if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+        if (
+            parsed_url.scheme not in ("http", "https")
+            or not parsed_url.hostname
+            or any(ch.isspace() for ch in gitlab_url)
+        ):
             validation_errors.append({
                 "field": "gitlab_url",
                 "parameter": "gitlab_url",
@@ -110,9 +158,7 @@ else:
                 "error": "invalid_gitlab_url",
             })
 
-    has_manual_token = bool(new_runner_token) or (
-        bool(secret_vars.get("RUNNER_TOKEN")) and env.get("RUNNER_MODE") == "manual"
-    )
+    has_manual_token = bool(new_runner_token) or bool(secret_vars.get("MANUAL_RUNNER_TOKEN"))
     if not has_manual_token:
         validation_errors.append({
             "field": "runner_token",
@@ -128,14 +174,18 @@ if validation_errors:
 
 if mode == "manual":
     if new_runner_token:
-        secret_vars["RUNNER_TOKEN"] = new_runner_token
+        secret_vars["MANUAL_RUNNER_TOKEN"] = new_runner_token
+    secret_vars["RUNNER_TOKEN"] = secret_vars.get("MANUAL_RUNNER_TOKEN", "")
     gitlab_instance = ""
     agent.set_env("CLUSTER_TARGET_INSTANCE", "")
     agent.set_env("GITLAB_LOCAL_PORT", "")
     agent.set_env("GITLAB_NODE_ID", "")
 else:
     if force_reregister or env.get("CLUSTER_TARGET_INSTANCE") != gitlab_instance:
+        secret_vars.pop("CLUSTER_RUNNER_TOKEN", None)
         secret_vars.pop("RUNNER_TOKEN", None)
+    elif secret_vars.get("CLUSTER_RUNNER_TOKEN"):
+        secret_vars["RUNNER_TOKEN"] = secret_vars["CLUSTER_RUNNER_TOKEN"]
 
 if clear_custom_ca_cert:
     secret_vars.pop("CUSTOM_CA_CERT_B64", None)
@@ -161,6 +211,7 @@ elif not os.path.exists(custom_toml_path):
 agent.set_env("RUNNER_MODE", mode)
 agent.set_env("GITLAB_INSTANCE", gitlab_instance)
 agent.set_env("GITLAB_URL", gitlab_url)
+agent.set_env("TLS_SKIP_VERIFY", str(tls_skip_verify))
 agent.set_env("FORCE_REREGISTER", "True" if force_reregister else "False")
 agent.set_env("RUNNER_DESCRIPTION", runner_description)
 agent.set_env("RUNNER_TAGS", runner_tags)

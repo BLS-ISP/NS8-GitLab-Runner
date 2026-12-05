@@ -31,6 +31,12 @@ buildah run \
     nodebuilder-gitlab-runner \
     sh -c "corepack enable && yarn install && yarn build"
 
+# Clean bytecode, normalize LF line endings, and enforce executable permissions
+find imageroot -name "__pycache__" -type d -exec rm -rf {} +
+find imageroot -name "*.pyc" -delete
+find imageroot -type f -exec sed -i 's/\r$//' {} +
+chmod +x imageroot/actions/*/[0-9]* imageroot/update-module.d/* imageroot/bin/* imageroot/events/*/[0-9]*
+
 # Add imageroot directory to the container image
 buildah add "${container}" imageroot /imageroot
 buildah add "${container}" ui/dist /ui

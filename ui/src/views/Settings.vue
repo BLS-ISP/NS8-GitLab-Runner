@@ -19,6 +19,16 @@
         />
       </cv-column>
     </cv-row>
+    <cv-row v-if="configured && savedGitlabUrl">
+      <cv-column>
+        <NsInlineNotification
+          :kind="runner_active ? 'success' : 'info'"
+          :title="$t('settings.configured_banner_title')"
+          :description="configuredStatusDescription"
+          :showCloseButton="false"
+        />
+      </cv-column>
+    </cv-row>
     <cv-row>
       <cv-column>
         <NsInlineNotification
@@ -33,19 +43,25 @@
       <cv-column>
         <NsTile :light="true">
           <cv-form @submit.prevent="configureModule">
-            <NsComboBox
-              v-model.trim="mode"
-              :autoFilter="false"
-              :autoHighlight="true"
-              :title="$t('settings.mode')"
-              :label="$t('settings.choose_mode')"
-              :options="modeOptions"
-              :acceptUserInput="false"
-              :showItemType="false"
-              :invalid-message="error.mode"
-              :disabled="loading.getConfiguration || loading.configureModule"
-              ref="mode"
-            />
+            <div class="radio-group-wrapper mg-bottom-md">
+              <label class="bx--label">{{ $t("settings.mode") }}</label>
+              <cv-radio-group :vertical="true">
+                <cv-radio-button
+                  v-model="mode"
+                  name="mode"
+                  value="cluster"
+                  :label="$t('settings.mode_cluster')"
+                  :disabled="isFormDisabled"
+                />
+                <cv-radio-button
+                  v-model="mode"
+                  name="mode"
+                  value="manual"
+                  :label="$t('settings.mode_manual')"
+                  :disabled="isFormDisabled"
+                />
+              </cv-radio-group>
+            </div>
 
             <template v-if="mode === 'cluster'">
               <NsInlineNotification
@@ -57,7 +73,7 @@
               />
               <NsComboBox
                 v-model.trim="gitlab_instance"
-                :autoFilter="true"
+                :autoFilter="false"
                 :autoHighlight="true"
                 :title="$t('settings.gitlab_instance')"
                 :label="$t('settings.choose_gitlab_instance')"
@@ -66,15 +82,87 @@
                 :acceptUserInput="false"
                 :showItemType="false"
                 :invalid-message="error.gitlab_instance"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="isFormDisabled"
                 ref="gitlab_instance"
               />
+              <NsInlineNotification
+                v-if="
+                  selectedClusterInstance && !selectedClusterInstance.compatible
+                "
+                kind="warning"
+                :title="$t('settings.incompatible_gitlab_title')"
+                :description="incompatibleClusterDescription"
+                :showCloseButton="false"
+              />
+              <NsCheckbox
+                v-if="configured && cluster_token_set"
+                :label="$t('settings.force_reregister')"
+                v-model="force_reregister"
+                :disabled="isFormDisabled"
+                value="force_reregister"
+              />
+            </template>
+
+            <template v-else>
+              <NsTextInput
+                :label="$t('settings.gitlab_url')"
+                v-model.trim="gitlab_url"
+                placeholder="https://git.example.org"
+                :helper-text="$t('settings.gitlab_url_helper')"
+                :disabled="isFormDisabled"
+                :invalid-message="error.gitlab_url"
+                ref="gitlab_url"
+              />
+              <NsTextInput
+                :label="$t('settings.runner_token')"
+                type="password"
+                v-model.trim="runner_token"
+                placeholder="glrt-..."
+                :helper-text="manualTokenHelperText"
+                :disabled="isFormDisabled"
+                :invalid-message="error.runner_token"
+                ref="runner_token"
+              />
+            </template>
+
+            <NsToggle
+              :label="$t('settings.tls_skip_verify')"
+              value="tls_skip_verify"
+              :form-item="true"
+              v-model="tls_skip_verify"
+              :disabled="isFormDisabled"
+              tooltipAlignment="start"
+              tooltipDirection="top"
+              ref="tls_skip_verify"
+            >
+              <template slot="tooltip">
+                {{ $t("settings.tls_skip_verify_helper") }}
+              </template>
+              <template slot="text-left">{{
+                $t("settings.disabled")
+              }}</template>
+              <template slot="text-right">{{
+                $t("settings.enabled")
+              }}</template>
+            </NsToggle>
+
+            <NsTextInput
+              :label="$t('settings.runner_description')"
+              v-model.trim="runner_description"
+              placeholder="NS8 Podman Runner"
+              :helper-text="$t('settings.runner_description_helper')"
+              :disabled="isFormDisabled"
+              :invalid-message="error.runner_description"
+              ref="runner_description"
+            />
+
+            <template v-if="showRegistrationOptions">
               <NsTextInput
                 :label="$t('settings.runner_tags')"
                 v-model.trim="runner_tags"
                 placeholder="linux,podman,high-cpu"
                 :helper-text="$t('settings.runner_tags_helper')"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="isFormDisabled"
                 :invalid-message="error.runner_tags"
                 ref="runner_tags"
               />
@@ -83,7 +171,7 @@
                 value="run_untagged"
                 :form-item="true"
                 v-model="run_untagged"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="isFormDisabled"
                 ref="run_untagged"
               >
                 <template slot="text-left">{{
@@ -98,7 +186,7 @@
                 value="protected_only"
                 :form-item="true"
                 v-model="protected_only"
-                :disabled="loading.getConfiguration || loading.configureModule"
+                :disabled="isFormDisabled"
                 ref="protected_only"
               >
                 <template slot="text-left">{{
@@ -108,57 +196,15 @@
                   $t("settings.enabled")
                 }}</template>
               </NsToggle>
-              <NsCheckbox
-                v-if="configured && runner_token_set"
-                :label="$t('settings.force_reregister')"
-                v-model="force_reregister"
-                :disabled="loading.getConfiguration || loading.configureModule"
-                value="force_reregister"
-              />
             </template>
 
-            <template v-else>
-              <NsTextInput
-                :label="$t('settings.gitlab_url')"
-                v-model.trim="gitlab_url"
-                placeholder="https://git.example.org"
-                :helper-text="$t('settings.gitlab_url_helper')"
-                :disabled="loading.getConfiguration || loading.configureModule"
-                :invalid-message="error.gitlab_url"
-                ref="gitlab_url"
-              />
-              <NsTextInput
-                :label="$t('settings.runner_token')"
-                type="password"
-                v-model.trim="runner_token"
-                placeholder="glrt-..."
-                :helper-text="
-                  runner_token_set
-                    ? $t('settings.runner_token_stored_helper')
-                    : $t('settings.runner_token_helper')
-                "
-                :disabled="loading.getConfiguration || loading.configureModule"
-                :invalid-message="error.runner_token"
-                ref="runner_token"
-              />
-            </template>
-
-            <NsTextInput
-              :label="$t('settings.runner_description')"
-              v-model.trim="runner_description"
-              placeholder="NS8 Podman Runner"
-              :helper-text="$t('settings.runner_description_helper')"
-              :disabled="loading.getConfiguration || loading.configureModule"
-              :invalid-message="error.runner_description"
-              ref="runner_description"
-            />
             <NsTextInput
               :label="$t('settings.concurrent')"
               type="number"
               v-model.trim="concurrent"
               placeholder="4"
               :helper-text="$t('settings.concurrent_helper')"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="isFormDisabled"
               :invalid-message="error.concurrent"
               ref="concurrent"
             />
@@ -168,7 +214,7 @@
               v-model.trim="check_interval"
               placeholder="3"
               :helper-text="$t('settings.check_interval_helper')"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="isFormDisabled"
               :invalid-message="error.check_interval"
               ref="check_interval"
             />
@@ -177,26 +223,44 @@
               v-model.trim="default_image"
               placeholder="docker.io/library/alpine:latest"
               :helper-text="$t('settings.default_image_helper')"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="isFormDisabled"
               :invalid-message="error.default_image"
               ref="default_image"
             />
-            <NsComboBox
-              v-model.trim="pull_policy"
-              :autoFilter="false"
-              :autoHighlight="true"
-              :title="$t('settings.pull_policy')"
-              :label="$t('settings.choose_pull_policy')"
-              :options="pullPolicyOptions"
-              :acceptUserInput="false"
-              :showItemType="false"
-              :invalid-message="error.pull_policy"
-              :disabled="loading.getConfiguration || loading.configureModule"
-              ref="pull_policy"
-            />
 
-            <cv-accordion class="mg-bottom-lg">
-              <cv-accordion-item :open="limitsOpen">
+            <div class="radio-group-wrapper mg-bottom-md">
+              <label class="bx--label">{{ $t("settings.pull_policy") }}</label>
+              <cv-radio-group :vertical="true">
+                <cv-radio-button
+                  v-model="pull_policy"
+                  name="pull_policy"
+                  value="if-not-present"
+                  :label="$t('settings.pull_policy_if_not_present')"
+                  :disabled="isFormDisabled"
+                />
+                <cv-radio-button
+                  v-model="pull_policy"
+                  name="pull_policy"
+                  value="always"
+                  :label="$t('settings.pull_policy_always')"
+                  :disabled="isFormDisabled"
+                />
+                <cv-radio-button
+                  v-model="pull_policy"
+                  name="pull_policy"
+                  value="never"
+                  :label="$t('settings.pull_policy_never')"
+                  :disabled="isFormDisabled"
+                />
+              </cv-radio-group>
+            </div>
+
+            <cv-accordion
+              ref="accordion"
+              class="mg-bottom-lg"
+              @change="onAccordionChange"
+            >
+              <cv-accordion-item ref="limitsAccordionItem" :open="limitsOpen">
                 <template slot="title">{{
                   $t("settings.advanced_limits_section")
                 }}</template>
@@ -206,9 +270,7 @@
                     v-model.trim="job_cpu_limit"
                     placeholder="2"
                     :helper-text="$t('settings.job_cpu_limit_helper')"
-                    :disabled="
-                      loading.getConfiguration || loading.configureModule
-                    "
+                    :disabled="isFormDisabled"
                     :invalid-message="error.job_cpu_limit"
                     ref="job_cpu_limit"
                   />
@@ -217,9 +279,7 @@
                     v-model.trim="job_memory_limit"
                     placeholder="2g"
                     :helper-text="$t('settings.job_memory_limit_helper')"
-                    :disabled="
-                      loading.getConfiguration || loading.configureModule
-                    "
+                    :disabled="isFormDisabled"
                     :invalid-message="error.job_memory_limit"
                     ref="job_memory_limit"
                   />
@@ -229,9 +289,7 @@
                     v-model.trim="shm_size_mb"
                     placeholder="256"
                     :helper-text="$t('settings.shm_size_mb_helper')"
-                    :disabled="
-                      loading.getConfiguration || loading.configureModule
-                    "
+                    :disabled="isFormDisabled"
                     :invalid-message="error.shm_size_mb"
                     ref="shm_size_mb"
                   />
@@ -240,9 +298,7 @@
                     value="expose_podman_socket"
                     :form-item="true"
                     v-model="expose_podman_socket"
-                    :disabled="
-                      loading.getConfiguration || loading.configureModule
-                    "
+                    :disabled="isFormDisabled"
                     ref="expose_podman_socket"
                   >
                     <template slot="text-left">{{
@@ -264,9 +320,7 @@
                     value="privileged"
                     :form-item="true"
                     v-model="privileged"
-                    :disabled="
-                      loading.getConfiguration || loading.configureModule
-                    "
+                    :disabled="isFormDisabled"
                     ref="privileged"
                   >
                     <template slot="text-left">{{
@@ -279,7 +333,7 @@
                 </template>
               </cv-accordion-item>
 
-              <cv-accordion-item :open="customOpen">
+              <cv-accordion-item ref="customAccordionItem" :open="customOpen">
                 <template slot="title">{{
                   $t("settings.custom_section")
                 }}</template>
@@ -294,9 +348,7 @@
                           ? $t('settings.custom_ca_cert_stored_helper')
                           : $t('settings.custom_ca_cert_helper')
                       "
-                      :disabled="
-                        loading.getConfiguration || loading.configureModule
-                      "
+                      :disabled="isFormDisabled"
                       :rows="5"
                       class="monospace-textarea"
                     />
@@ -305,9 +357,7 @@
                     v-if="custom_ca_cert_set"
                     :label="$t('settings.clear_custom_ca_cert')"
                     v-model="clear_custom_ca_cert"
-                    :disabled="
-                      loading.getConfiguration || loading.configureModule
-                    "
+                    :disabled="isFormDisabled"
                     value="clear_custom_ca_cert"
                   />
                   <div class="bx--form-item mg-bottom-md">
@@ -316,9 +366,7 @@
                       v-model="custom_runner_toml"
                       placeholder='extra_hosts = ["git.internal:10.0.2.2"]'
                       :helper-text="$t('settings.custom_runner_toml_helper')"
-                      :disabled="
-                        loading.getConfiguration || loading.configureModule
-                      "
+                      :disabled="isFormDisabled"
                       :rows="6"
                       class="monospace-textarea"
                     />
@@ -341,7 +389,7 @@
               kind="primary"
               :icon="Save20"
               :loading="loading.configureModule"
-              :disabled="loading.getConfiguration || loading.configureModule"
+              :disabled="isFormDisabled"
               >{{ $t("settings.save") }}</NsButton
             >
           </cv-form>
@@ -362,6 +410,12 @@ import {
   PageTitleService,
 } from "@nethserver/ns8-ui-lib";
 
+const LIMITS_FIELDS = new Set([
+  "job_cpu_limit",
+  "job_memory_limit",
+  "shm_size_mb",
+]);
+
 export default {
   name: "Settings",
   mixins: [
@@ -381,11 +435,17 @@ export default {
       },
       urlCheckInterval: null,
       mode: "cluster",
+      savedMode: "",
+      savedInstance: "",
+      savedGitlabUrl: "",
       gitlab_instance: "",
       gitlab_instances_list: [],
       gitlab_url: "",
       runner_token: "",
       runner_token_set: false,
+      cluster_token_set: false,
+      manual_token_set: false,
+      tls_skip_verify: false,
       force_reregister: false,
       runner_description: "",
       runner_tags: "",
@@ -405,6 +465,7 @@ export default {
       clear_custom_ca_cert: false,
       custom_runner_toml: "",
       configured: false,
+      runner_active: false,
       limitsOpen: false,
       customOpen: false,
       loading: {
@@ -432,38 +493,75 @@ export default {
   },
   computed: {
     ...mapState(["instanceName", "core", "appName"]),
-    modeOptions() {
-      return [
-        {
-          name: "cluster",
-          label: this.$t("settings.mode_cluster"),
-          value: "cluster",
-        },
-        {
-          name: "manual",
-          label: this.$t("settings.mode_manual"),
-          value: "manual",
-        },
-      ];
+    isFormDisabled() {
+      return this.loading.getConfiguration || this.loading.configureModule;
     },
-    pullPolicyOptions() {
-      return [
-        {
-          name: "if-not-present",
-          label: this.$t("settings.pull_policy_if_not_present"),
-          value: "if-not-present",
-        },
-        {
-          name: "always",
-          label: this.$t("settings.pull_policy_always"),
-          value: "always",
-        },
-        {
-          name: "never",
-          label: this.$t("settings.pull_policy_never"),
-          value: "never",
-        },
-      ];
+    selectedClusterInstance() {
+      if (!this.gitlab_instance) {
+        return null;
+      }
+      return (
+        this.gitlab_instances_list.find(
+          (item) => item.value === this.gitlab_instance
+        ) || null
+      );
+    },
+    incompatibleClusterDescription() {
+      if (!this.selectedClusterInstance) {
+        return "";
+      }
+      if (!this.selectedClusterInstance.has_runneradm) {
+        return this.$t("settings.incompatible_gitlab_update", {
+          instance: this.selectedClusterInstance.value,
+        });
+      }
+      return this.$t("settings.incompatible_gitlab_unconfigured", {
+        instance: this.selectedClusterInstance.value,
+      });
+    },
+    isLegacyManualTokenEntered() {
+      if (this.mode !== "manual" || !this.runner_token) {
+        return false;
+      }
+      return !/(?:^|-)glrt-|(?:^|-)glrtr-/.test(this.runner_token);
+    },
+    showRegistrationOptions() {
+      return this.mode === "cluster" || this.isLegacyManualTokenEntered;
+    },
+    manualTokenHelperText() {
+      if (this.isLegacyManualTokenEntered) {
+        return this.$t("settings.legacy_token_detected_helper");
+      }
+      if (this.manual_token_set) {
+        return this.$t("settings.runner_token_stored_helper");
+      }
+      return this.$t("settings.runner_token_helper");
+    },
+    configuredStatusDescription() {
+      if (!this.runner_active) {
+        return this.$t("settings.configured_service_inactive", {
+          url: this.savedGitlabUrl,
+        });
+      }
+      if (this.savedMode === "cluster" && this.savedInstance) {
+        return this.$t("settings.configured_banner_cluster", {
+          instance: this.savedInstance,
+          url: this.savedGitlabUrl,
+        });
+      }
+      return this.$t("settings.configured_banner_manual", {
+        url: this.savedGitlabUrl,
+      });
+    },
+  },
+  watch: {
+    mode(newVal) {
+      if (newVal === "cluster") {
+        if (!this.gitlab_instance && this.gitlab_instances_list.length) {
+          this.gitlab_instance = this.gitlab_instances_list[0].value;
+        }
+        this.syncComboBoxLabels();
+      }
     },
   },
   beforeRouteEnter(to, from, next) {
@@ -480,6 +578,41 @@ export default {
     this.getConfiguration();
   },
   methods: {
+    onAccordionChange(ev) {
+      if (ev && Array.isArray(ev.state)) {
+        this.limitsOpen = Boolean(ev.state[0]);
+        this.customOpen = Boolean(ev.state[1]);
+      }
+    },
+    openLimitsAccordion() {
+      this.limitsOpen = true;
+      if (
+        this.$refs.limitsAccordionItem &&
+        !this.$refs.limitsAccordionItem.dataOpen
+      ) {
+        this.$refs.limitsAccordionItem.toggle(true);
+      }
+    },
+    syncComboBoxLabels() {
+      this.$nextTick(() => {
+        const comp = this.$refs.gitlab_instance;
+        if (
+          comp &&
+          typeof comp.internalUpdateValue === "function" &&
+          this.gitlab_instance
+        ) {
+          comp.internalUpdateValue(this.gitlab_instance);
+        }
+      });
+    },
+    focusField(fieldName) {
+      if (LIMITS_FIELDS.has(fieldName)) {
+        this.openLimitsAccordion();
+      }
+      this.$nextTick(() => {
+        this.focusElement(fieldName);
+      });
+    },
     async getConfiguration() {
       this.loading.getConfiguration = true;
       this.error.getConfiguration = "";
@@ -525,17 +658,30 @@ export default {
       this.gitlab_instances_list = Array.isArray(config.gitlab_instances_list)
         ? config.gitlab_instances_list
         : [];
-      this.mode =
-        config.mode ||
-        (this.gitlab_instances_list.length ? "cluster" : "manual");
+      const resolvedMode =
+        config.mode === "cluster" || config.mode === "manual"
+          ? config.mode
+          : this.gitlab_instances_list.length
+          ? "cluster"
+          : "manual";
+      this.mode = resolvedMode;
+      this.savedMode = resolvedMode;
+
       this.gitlab_instance =
         config.gitlab_instance ||
         (this.gitlab_instances_list.length
           ? this.gitlab_instances_list[0].value
           : "");
+      this.savedInstance = config.gitlab_instance || "";
+
       this.gitlab_url = config.gitlab_url || "";
+      this.savedGitlabUrl = config.gitlab_url || "";
+
       this.runner_token = "";
       this.runner_token_set = Boolean(config.runner_token_set);
+      this.cluster_token_set = Boolean(config.cluster_token_set);
+      this.manual_token_set = Boolean(config.manual_token_set);
+      this.tls_skip_verify = Boolean(config.tls_skip_verify);
       this.force_reregister = false;
       this.runner_description = config.runner_description || "";
       this.runner_tags = config.runner_tags || "";
@@ -550,7 +696,12 @@ export default {
       );
       this.default_image =
         config.default_image || "docker.io/library/alpine:latest";
-      this.pull_policy = config.pull_policy || "if-not-present";
+      this.pull_policy =
+        config.pull_policy === "always" ||
+        config.pull_policy === "if-not-present" ||
+        config.pull_policy === "never"
+          ? config.pull_policy
+          : "if-not-present";
       this.expose_podman_socket = Boolean(config.expose_podman_socket);
       this.privileged = Boolean(config.privileged);
       this.job_memory_limit = config.job_memory_limit || "";
@@ -563,11 +714,49 @@ export default {
       this.clear_custom_ca_cert = false;
       this.custom_runner_toml = config.custom_runner_toml || "";
       this.configured = Boolean(config.configured);
+      this.runner_active = Boolean(config.runner_active);
       this.customOpen = Boolean(this.custom_runner_toml);
+
+      if (this.mode === "cluster") {
+        this.syncComboBoxLabels();
+      }
+    },
+    normalizeManualInputs() {
+      if (this.mode !== "manual") {
+        return;
+      }
+      if (
+        this.runner_token &&
+        (this.runner_token.includes("--token") ||
+          this.runner_token.includes("--registration-token"))
+      ) {
+        if (!this.gitlab_url) {
+          const urlMatch = this.runner_token.match(
+            /--url(?:=|\s+)['"]?([^\s'"]+)/
+          );
+          if (urlMatch) {
+            this.gitlab_url = urlMatch[1].trim();
+          }
+        }
+        const tokMatch = this.runner_token.match(
+          /--(?:registration-)?token(?:=|\s+)['"]?([^\s'"]+)/
+        );
+        if (tokMatch) {
+          this.runner_token = tokMatch[1].trim();
+        }
+      }
+      if (this.gitlab_url && !/:\/\//.test(this.gitlab_url)) {
+        this.gitlab_url = "https://" + this.gitlab_url;
+      }
     },
     validateConfigureModule() {
       this.clearErrors(this);
+      this.normalizeManualInputs();
       let isValidationOk = true;
+
+      if (this.mode !== "cluster" && this.mode !== "manual") {
+        this.mode = "manual";
+      }
 
       if (this.mode === "cluster") {
         if (!this.gitlab_instance) {
@@ -575,7 +764,19 @@ export default {
             "settings.gitlab_instance_required"
           );
           if (isValidationOk) {
-            this.focusElement("gitlab_instance");
+            this.focusField("gitlab_instance");
+            isValidationOk = false;
+          }
+        } else if (
+          this.selectedClusterInstance &&
+          !this.selectedClusterInstance.compatible
+        ) {
+          this.error.gitlab_instance = !this.selectedClusterInstance
+            .has_runneradm
+            ? this.$t("settings.gitlab_instance_update_required")
+            : this.$t("settings.gitlab_instance_not_configured");
+          if (isValidationOk) {
+            this.focusField("gitlab_instance");
             isValidationOk = false;
           }
         }
@@ -583,24 +784,25 @@ export default {
         if (!this.gitlab_url) {
           this.error.gitlab_url = this.$t("settings.gitlab_url_required");
           if (isValidationOk) {
-            this.focusElement("gitlab_url");
+            this.focusField("gitlab_url");
             isValidationOk = false;
           }
         } else if (
-          !this.gitlab_url.startsWith("https://") &&
-          !this.gitlab_url.startsWith("http://")
+          (!this.gitlab_url.startsWith("https://") &&
+            !this.gitlab_url.startsWith("http://")) ||
+          /\s/.test(this.gitlab_url)
         ) {
           this.error.gitlab_url = this.$t("settings.invalid_gitlab_url");
           if (isValidationOk) {
-            this.focusElement("gitlab_url");
+            this.focusField("gitlab_url");
             isValidationOk = false;
           }
         }
 
-        if (!this.runner_token && !this.runner_token_set) {
+        if (!this.runner_token && !this.manual_token_set) {
           this.error.runner_token = this.$t("settings.runner_token_required");
           if (isValidationOk) {
-            this.focusElement("runner_token");
+            this.focusField("runner_token");
             isValidationOk = false;
           }
         }
@@ -609,7 +811,7 @@ export default {
       if (!this.default_image) {
         this.error.default_image = this.$t("common.required");
         if (isValidationOk) {
-          this.focusElement("default_image");
+          this.focusField("default_image");
           isValidationOk = false;
         }
       }
@@ -618,7 +820,7 @@ export default {
       if (isNaN(conc) || conc < 1 || conc > 64) {
         this.error.concurrent = this.$t("settings.invalid_concurrent");
         if (isValidationOk) {
-          this.focusElement("concurrent");
+          this.focusField("concurrent");
           isValidationOk = false;
         }
       }
@@ -627,7 +829,7 @@ export default {
       if (isNaN(chk) || chk < 0 || chk > 3600) {
         this.error.check_interval = this.$t("settings.invalid_check_interval");
         if (isValidationOk) {
-          this.focusElement("check_interval");
+          this.focusField("check_interval");
           isValidationOk = false;
         }
       }
@@ -635,9 +837,9 @@ export default {
       const shm = parseInt(this.shm_size_mb, 10);
       if (isNaN(shm) || shm < 64 || shm > 8192) {
         this.error.shm_size_mb = this.$t("settings.invalid_shm_size");
-        this.limitsOpen = true;
+        this.openLimitsAccordion();
         if (isValidationOk) {
-          this.focusElement("shm_size_mb");
+          this.focusField("shm_size_mb");
           isValidationOk = false;
         }
       }
@@ -647,9 +849,9 @@ export default {
         !/^[0-9]+[bkmgtBKMGT]?$/.test(this.job_memory_limit)
       ) {
         this.error.job_memory_limit = this.$t("settings.invalid_memory_limit");
-        this.limitsOpen = true;
+        this.openLimitsAccordion();
         if (isValidationOk) {
-          this.focusElement("job_memory_limit");
+          this.focusField("job_memory_limit");
           isValidationOk = false;
         }
       }
@@ -659,9 +861,9 @@ export default {
         !/^[0-9]+(\.[0-9]+)?$/.test(this.job_cpu_limit)
       ) {
         this.error.job_cpu_limit = this.$t("settings.invalid_cpu_limit");
-        this.limitsOpen = true;
+        this.openLimitsAccordion();
         if (isValidationOk) {
-          this.focusElement("job_cpu_limit");
+          this.focusField("job_cpu_limit");
           isValidationOk = false;
         }
       }
@@ -673,10 +875,18 @@ export default {
 
       for (const validationError of validationErrors) {
         const param = validationError.parameter;
-        this.error[param] = this.$t("settings." + validationError.error);
+        const i18nKey = "settings." + validationError.error;
+        const msg = this.$te(i18nKey)
+          ? this.$t(i18nKey)
+          : validationError.error;
+        if (Object.prototype.hasOwnProperty.call(this.error, param)) {
+          this.error[param] = msg;
+        } else {
+          this.error.configureModule = msg;
+        }
       }
       if (validationErrors.length) {
-        this.focusElement(validationErrors[0].parameter);
+        this.focusField(validationErrors[0].parameter);
       }
     },
     async configureModule() {
@@ -684,6 +894,13 @@ export default {
       if (!isValidationOk) {
         return;
       }
+
+      const safePullPolicy =
+        this.pull_policy === "always" ||
+        this.pull_policy === "if-not-present" ||
+        this.pull_policy === "never"
+          ? this.pull_policy
+          : "if-not-present";
 
       this.loading.configureModule = true;
       const taskAction = "configure-module";
@@ -711,6 +928,7 @@ export default {
               this.mode === "cluster" ? this.gitlab_instance : "",
             gitlab_url: this.mode === "manual" ? this.gitlab_url : "",
             runner_token: this.mode === "manual" ? this.runner_token : "",
+            tls_skip_verify: Boolean(this.tls_skip_verify),
             force_reregister: Boolean(this.force_reregister),
             runner_description: this.runner_description,
             runner_tags: this.runner_tags,
@@ -719,7 +937,7 @@ export default {
             concurrent: parseInt(this.concurrent, 10),
             check_interval: parseInt(this.check_interval, 10),
             default_image: this.default_image,
-            pull_policy: this.pull_policy,
+            pull_policy: safePullPolicy,
             expose_podman_socket: Boolean(this.expose_podman_socket),
             privileged: Boolean(this.privileged),
             job_memory_limit: this.job_memory_limit,
@@ -768,6 +986,11 @@ export default {
 
 .mg-bottom-md {
   margin-bottom: 1rem;
+}
+
+.radio-group-wrapper {
+  display: flex;
+  flex-direction: column;
 }
 
 .monospace-textarea ::v-deep textarea {

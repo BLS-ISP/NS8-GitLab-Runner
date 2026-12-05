@@ -17,8 +17,8 @@ Isolated, horizontally scalable **[GitLab Runner](https://docs.gitlab.com/runner
 2. **True OS-Level Rootless Security Isolation:**
    Each `gitlab-runner` instance runs under its **own dedicated Linux user and rootless `podman.socket`**. Even if installed on the same NS8 node as `gitlab1`, CI/CD pipeline jobs **cannot access, inspect, or control `gitlab-app`, PostgreSQL, Git repositories, or `passwords.env`**. By default, CI job containers do not even receive the runner user's own Podman socket unless explicitly enabled (`expose_podman_socket`).
 3. **Two Flexible Connection Modes:**
-   - **Zero-Touch Cluster Mode (`mode: "cluster"`):** Automatically discovers NS8 GitLab (`v1.2.0+`) instances in the cluster (`srv/http/gitlab`) and requests a fresh `glrt-...` instance runner authentication token via `create-runner-token` (`gitlab@any:runneradm`) with zero copy-pasting. Cloning (`clone-module`) a cluster runner automatically registers a distinct runner token for the new instance!
-   - **Manual URL & Token Mode (`mode: "manual"`):** Connect to **group runners**, **project-specific runners**, external self-hosted GitLab servers, or **`https://gitlab.com`** using any `glrt-...` runner authentication token.
+   - **Zero-Touch Cluster Mode (`mode: "cluster"`):** Automatically discovers NS8 GitLab (`v1.2.1+`) instances in the cluster (`srv/http/gitlab`) and requests a fresh `glrt-...` instance runner authentication token via `create-runner-token` (`gitlab@any:runneradm`) with zero copy-pasting. Colocated instances on the same NS8 node communicate directly over host loopback (`10.0.2.2`), bypassing Hairpin NAT and self-signed TLS issues. Cloning (`clone-module`) a cluster runner automatically registers a distinct runner token for the new instance!
+   - **Manual URL & Token Mode (`mode: "manual"`):** Connect to **group runners**, **project-specific runners**, external self-hosted GitLab servers, or **`https://gitlab.com`** using either a `glrt-...` runner authentication token or a legacy registration token (automatically exchanged via `/api/v4/runners`), with optional 1-click self-signed TLS certificate trust (`tls_skip_verify`).
 4. **Per-Instance Resource & Executor Controls in the NS8 Web UI:**
    Configure job concurrency (`1`–`64`), default container image, pull policy, per-job vCPU and RAM limits, `/dev/shm` size, Podman socket pass-through for container builds, custom trusted Root CA certificates, and persistent `[runners.docker]` `config.toml` overrides.
 
@@ -38,7 +38,7 @@ Isolated, horizontally scalable **[GitLab Runner](https://docs.gitlab.com/runner
 ## Install & Configure via CLI
 
 ```bash
-add-module ghcr.io/bls-isp/gitlab-runner:1.0.1 1
+add-module ghcr.io/bls-isp/gitlab-runner:1.0.2 1
 ```
 
 ### Example A — Zero-Touch Registration with Cluster `gitlab1`
@@ -97,7 +97,7 @@ api-cli run module/gitlab-runner1/configure-module --data '{
 ## Testing
 
 ```bash
-./test-module.sh <NODE_ADDR> ghcr.io/bls-isp/gitlab-runner:1.0.1
+./test-module.sh <NODE_ADDR> ghcr.io/bls-isp/gitlab-runner:1.0.2
 ```
 
 ---
