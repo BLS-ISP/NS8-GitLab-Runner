@@ -65,7 +65,8 @@ Check if gitlab-runner configuration is persisted and secrets are isolated
 Check if legacy registration token exchange works via GitLab API
     ${minted_tok} =    Evaluate    "glrtr-" + "MintedTok77"
     Set Suite Variable    ${minted_tok}
-    Execute Command    printf '%s\n' 'import http.server, json' 'class H(http.server.BaseHTTPRequestHandler):' '  def do_POST(self):' '    self.send_response(201)' '    self.send_header("Content-Type", "application/json")' '    self.end_headers()' '    self.wfile.write(json.dumps({"id": 42, "token": "${minted_tok}"}).encode())' '  def log_message(self, *a): pass' 'http.server.HTTPServer(("127.0.0.1", 18089), H).handle_request()' > /tmp/mock_gl_reg.py
+    ${mock_b64} =    Evaluate    base64.b64encode(chr(10).join(['import http.server,json', 'class H(http.server.BaseHTTPRequestHandler):', ' def do_POST(self):', chr(32)*2 + 'self.send_response(201);self.send_header("Content-Type","application/json");self.end_headers();self.wfile.write(json.dumps({"id":42,"token":"' + $minted_tok + '"}).encode())', ' def log_message(self,*a):pass', 'http.server.HTTPServer(("127.0.0.1",18089),H).handle_request()']).encode()).decode()    modules=base64
+    Execute Command    echo ${mock_b64} | base64 -d > /tmp/mock_gl_reg.py
     Execute Command    nohup python3 /tmp/mock_gl_reg.py </dev/null >/dev/null 2>&1 &
     Sleep    1s
     ${leg_tok} =    Evaluate    "GR1348941" + "LegacyReg55"
