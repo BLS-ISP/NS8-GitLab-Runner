@@ -108,10 +108,9 @@ Check cluster discovery, colocated loopback routing, and incompatible instance v
     ${cfg_loop}  ${rc} =    Execute Command    runagent -m ${module_id} cat config.toml
     ...    return_rc=True
     Should Be Equal As Integers    ${rc}  0
-    Should Contain    ${cfg_loop}    http://10.0.2.2:20099
-    Should Contain    ${cfg_loop}    clone_url = "http://10.0.2.2:20099"
-    Should Contain    ${cfg_loop}    slirp4netns:allow_host_loopback=true
-    Should Contain    ${cfg_loop}    registry.example.org:10.0.2.2
+    Should Contain    ${cfg_loop}    url = "http://10.0.2.2:20099"
+    Should Contain    ${cfg_loop}    clone_url = "https://git.example.org"
+    Should Not Contain    ${cfg_loop}    network_mode = "slirp4netns
 
     Execute Command    redis-cli hdel cluster/module_node gitlab99
     Execute Command    redis-cli del module/gitlab99/environment
