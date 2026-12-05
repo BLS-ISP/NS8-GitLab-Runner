@@ -89,9 +89,10 @@ else:
         cf.write("")
     os.chmod("runner-custom.toml", 0o600)
 
-# Ensure Podman volumes exist and locate gitlab-runner-config mountpoint
-subprocess.run(["podman", "volume", "create", "--ignore", "gitlab-runner-config"], check=True, stdout=subprocess.DEVNULL)
-subprocess.run(["podman", "volume", "create", "--ignore", "gitlab-runner-cache"], check=True, stdout=subprocess.DEVNULL)
+# Ensure Podman volumes exist (compatible with Podman 4.3 on Debian 12 as well as Podman 4.4+/5.x)
+for vol_name in ("gitlab-runner-config", "gitlab-runner-cache"):
+    if subprocess.run(["podman", "volume", "exists", vol_name]).returncode != 0:
+        subprocess.run(["podman", "volume", "create", vol_name], check=True, stdout=subprocess.DEVNULL)
 vol_insp = subprocess.run(
     ["podman", "volume", "inspect", "-f", "{{.Mountpoint}}", "gitlab-runner-config"],
     capture_output=True,
@@ -153,7 +154,7 @@ local_port = str(env.get("GITLAB_LOCAL_PORT") or "").strip()
 gitlab_node_id = str(env.get("GITLAB_NODE_ID") or "").strip()
 orig_parsed = urlsplit(gitlab_url) if gitlab_url else None
 orig_hostname = (orig_parsed.hostname or "") if orig_parsed else ""
-colocated_registry_host = ""
+colocated_self_signed = False
 remote_cluster_self_signed = False
 
 if gitlab_url:
@@ -165,11 +166,11 @@ if gitlab_url:
                 local_port = (rdb.hget(f"module/{target_mid}/environment", "GITLAB_NGINX_PORT") or "").strip()
             if not gitlab_node_id:
                 gitlab_node_id = str(rdb.hget("cluster/module_node", target_mid) or "").strip()
-            colocated_registry_host = (rdb.hget(f"module/{target_mid}/environment", "GITLAB_REGISTRY_HOST") or "").strip()
-            if gitlab_node_id and gitlab_node_id != local_node_id:
-                le_flag = (rdb.hget(f"module/{target_mid}/environment", "TRAEFIK_LETS_ENCRYPT") or "").strip()
-                if le_flag == "False":
-                    remote_cluster_self_signed = True
+            le_flag = (rdb.hget(f"module/{target_mid}/environment", "TRAEFIK_LETS_ENCRYPT") or "").strip()
+            if gitlab_node_id and gitlab_node_id == local_node_id and le_flag == "False":
+                colocated_self_signed = True
+            elif gitlab_node_id and gitlab_node_id != local_node_id and le_flag == "False":
+                remote_cluster_self_signed = True
         elif orig_hostname and orig_parsed.port is None and orig_parsed.path in ("", "/"):
             module_nodes = rdb.hgetall("cluster/module_node") or {}
             for mid, mnode in module_nodes.items():
@@ -179,22 +180,19 @@ if gitlab_url:
                     if mhost and mport and mhost.lower() == orig_hostname.lower():
                         local_port = mport
                         gitlab_node_id = local_node_id
-                        colocated_registry_host = (rdb.hget(f"module/{mid}/environment", "GITLAB_REGISTRY_HOST") or "").strip()
+                        le_flag = (rdb.hget(f"module/{mid}/environment", "TRAEFIK_LETS_ENCRYPT") or "").strip()
+                        if le_flag == "False":
+                            colocated_self_signed = True
                         break
     except Exception as ex:
         print(agent.SD_WARNING + f"Could not query Redis for GitLab topology: {ex}", file=sys.stderr)
 
 effective_url = gitlab_url
 use_loopback_network = False
-auto_extra_hosts = []
 
 if gitlab_url and local_port and local_node_id and gitlab_node_id == local_node_id:
     effective_url = f"http://10.0.2.2:{local_port}"
     use_loopback_network = True
-    if orig_hostname:
-        auto_extra_hosts.append(f"{orig_hostname}:10.0.2.2")
-    if colocated_registry_host and colocated_registry_host != orig_hostname:
-        auto_extra_hosts.append(f"{colocated_registry_host}:10.0.2.2")
 
 # Configure Custom CA or automatic self-signed TLS trust when effective_url uses HTTPS
 ca_cert_host_path = os.path.join(certs_dir, "ca.crt")
@@ -262,7 +260,7 @@ if runner_token and effective_url:
         f"  request_concurrency = {req_concurrency}",
     ])
     if use_loopback_network:
-        lines.append(f"  clone_url = {toml_str(effective_url)}")
+        lines.append(f"  clone_url = {toml_str(gitlab_url)}")
     if preserved_id is not None:
         lines.append(f"  id = {preserved_id}")
     lines.append(f"  token = {toml_str(runner_token)}")
@@ -270,7 +268,9 @@ if runner_token and effective_url:
         lines.append(f"  token_obtained_at = {preserved_obtained}")
     if tls_ca_container_path and effective_url.startswith("https://"):
         lines.append(f"  tls-ca-file = {toml_str(tls_ca_container_path)}")
-    if tls_skip_verify and effective_url.startswith("https://"):
+    if (tls_skip_verify and effective_url.startswith("https://")) or (
+        use_loopback_network and (tls_skip_verify or colocated_self_signed)
+    ):
         lines.append('  environment = ["GIT_SSL_NO_VERIFY=true"]')
     lines.extend([
         '  executor = "docker"',
@@ -297,11 +297,6 @@ if runner_token and effective_url:
         lines.append(f"    memory = {toml_str(job_mem)}")
     if job_cpu:
         lines.append(f"    cpus = {toml_str(job_cpu)}")
-    if use_loopback_network:
-        lines.append('    network_mode = "slirp4netns:allow_host_loopback=true"')
-    if auto_extra_hosts and "extra_hosts" not in custom_toml:
-        extra_hosts_toml = "[" + ", ".join(toml_str(h) for h in auto_extra_hosts) + "]"
-        lines.append(f"    extra_hosts = {extra_hosts_toml}")
     if custom_toml:
         lines.append("    # Custom [runners.docker] directives from runner-custom.toml")
         for cline in custom_toml.splitlines():

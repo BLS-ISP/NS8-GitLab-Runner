@@ -38,7 +38,7 @@ Isolated, horizontally scalable **[GitLab Runner](https://docs.gitlab.com/runner
 ## Install & Configure via CLI
 
 ```bash
-add-module ghcr.io/bls-isp/gitlab-runner:1.0.2 1
+add-module ghcr.io/bls-isp/gitlab-runner:1.0.3 1
 ```
 
 ### Example A — Zero-Touch Registration with Cluster `gitlab1`
@@ -97,7 +97,7 @@ api-cli run module/gitlab-runner1/configure-module --data '{
 ## Testing
 
 ```bash
-./test-module.sh <NODE_ADDR> ghcr.io/bls-isp/gitlab-runner:1.0.2
+./test-module.sh <NODE_ADDR> ghcr.io/bls-isp/gitlab-runner:1.0.3
 ```
 
 ---
